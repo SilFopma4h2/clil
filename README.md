@@ -4,9 +4,9 @@
     <img src="assets/logo-light.svg" alt="clil" width="260">
   </picture>
 </p>
-<p align="center">A tiny terminal coding agent for LM Studio</p>
+<p align="center"><b>C</b>ommand <b>L</b>ine, <b>I</b>ntelligence <b>L</b>ocal<br>A tiny terminal coding agent for LM Studio</p>
 
-`clil` is a coding agent for your terminal that runs entirely on local models
+`clil` (Command Line, Intelligence Local) is a coding agent for your terminal that runs entirely on local models
 served by [LM Studio](https://lmstudio.ai). It is written in plain C++17 with
 no dependencies (no libcurl, no JSON library, no readline), so it stays out of
 the way of the model that needs your laptop's RAM and GPU.

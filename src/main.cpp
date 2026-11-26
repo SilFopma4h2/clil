@@ -21,7 +21,8 @@ static void on_sigint(int) {
 
 static void usage() {
     printf("clil " CLIL_VERSION
-           " — terminal coding agent for LM Studio\n\n"
+           " — Command Line, Intelligence Local\n"
+           "terminal coding agent for LM Studio\n\n"
            "usage: clil [options]            interactive session\n"
            "       clil [options] PROMPT...  one-shot (stdin is appended when piped)\n"
            "       clil /COMMAND [args]      run one command, e.g. clil /models\n\n"
