@@ -278,7 +278,8 @@ static const CmdInfo kCmds[] = {
     {"/copy", "copy the last reply to the clipboard"},
     {"/echo <text>", "echo back input text"},
     {"/init", "write AGENTS.md (model) and a CLIL.md template for your own instructions"},
-    {"/yes", "toggle auto-approve for bash/write/edit"},
+    {"/yes", "toggle auto-approve (Shift-Tab: normal/plan/yolo)"},
+    {"/plan", "toggle plan mode (no file changes)"},
     {"/think", "toggle showing the model's reasoning"},
     {"/undo", "restore the files the last write/edit calls changed"},
     {"/diff", "show the working directory's changes (git diff)"},
@@ -709,8 +710,11 @@ bool App::command(const std::string& line) {
         if (!msgs.empty()) msgs[0].set("content", system_prompt());
         note(cfg.tools ? "tools on" : "tools off (plain chat)");
     } else if (cmd == "/yes" || cmd == "/yolo") {
-        cfg.yes = !cfg.yes;
+        cfg.yes = !cfg.yes, cfg.plan = false;
         note(cfg.yes ? "auto-approve on: bash/write/edit run without asking" : "auto-approve off");
+    } else if (cmd == "/plan") {
+        cfg.plan = !cfg.plan, cfg.yes = false;
+        note(cfg.plan ? "plan mode on: no file changes" : "plan mode off");
     } else if (cmd == "/think") {
         cfg.think = !cfg.think;
         note(cfg.think ? "showing reasoning" : "hiding reasoning");

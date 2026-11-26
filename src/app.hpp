@@ -21,7 +21,7 @@ struct Settings {
     int max_tokens = 0;        // 0: unlimited
     int load_ctx = 0;          // context length for /load and auto-load (0: LM Studio default)
     int timeout_s = 180;       // per bash command
-    bool tools = true, yes = false, think = true, quiet = false;
+    bool tools = true, yes = false, plan = false, think = true, quiet = false;
 };
 
 class App {

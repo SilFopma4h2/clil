@@ -497,6 +497,9 @@ std::string App::exec_tool(const ToolCall& c, bool& stop) {
         return "Error: arguments are not a valid JSON object (" + perr + "). Call the tool again with valid JSON.";
     if (!tool_known(c.name)) return "Error: unknown tool '" + c.name + "'; available: bash, read, search, write, edit, insert.";
 
+    if (cfg.plan && (c.name == "write" || c.name == "edit" || c.name == "insert")) {
+        return "Not allowed in plan mode; reply with a plan.";
+    }
     if (tool_mutates(c.name)) {
         for (auto& l : tool_change_preview(c.name, args)) {
             const char* col = l[0] == '+' ? ansi::green : l[0] == '-' ? ansi::red : ansi::dim;
@@ -542,7 +545,8 @@ int App::run_turn(const std::string& user_text) {
     tool_new_turn();
     fit_context(false, user_text.size());
     size_t turn_start = msgs.size();
-    msgs.push_back(message("user", user_text));
+    msgs.push_back(message("user", cfg.plan ? user_text + "\n\n[Plan mode: read only, reply with a plan.]"
+                                            : user_text));
     long long gen_tokens = 0;
     double gen_secs = 0;
     std::string last_sig, fail_key;

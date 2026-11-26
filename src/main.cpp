@@ -237,11 +237,27 @@ int main(int argc, char** argv) {
     };
     ed.menu = [&](const std::string& word, LineEditor::MenuItems& out) { app.menu(word, out); };
     app.reset_conversation();
-    std::string prompt_str = fmt("%s›%s ", ce(ansi::cyan), ce(ansi::reset));
+    static Settings* cfg = &app.cfg;
+    static auto make_prompt = [](size_t& pw) {
+        const char* tag = cfg->plan ? "plan " : cfg->yes ? "yolo " : "";
+        pw = strlen(tag) + 2;
+        return fmt("%s%s%s›%s ", ce(cfg->plan ? ansi::blue : ansi::yellow), tag, ce(ansi::cyan), ce(ansi::reset));
+    };
+    ed.shift_tab = [](size_t& pw) {  // normal → plan → yolo → normal
+        if (cfg->plan)
+            cfg->plan = false, cfg->yes = true;
+        else if (cfg->yes)
+            cfg->yes = false;
+        else
+            cfg->plan = true;
+        return make_prompt(pw);
+    };
     int cancels = 0;
     for (;;) {
         std::string line;
-        LineEditor::Result r = ed.read(prompt_str, 2, line);
+        size_t pw;
+        std::string prompt_str = make_prompt(pw);
+        LineEditor::Result r = ed.read(prompt_str, pw, line);
         if (r == LineEditor::Eof) break;
         if (r == LineEditor::Cancel) {
             if (++cancels >= 2) break;
