@@ -56,7 +56,7 @@ std::string App::system_prompt() const {
             "- Read a file before editing it; copy old_string exactly from the file.\n"
             "- If a tool returns Error, fix the call and retry; never claim success after an error.\n"
             "- Shell commands must be non-interactive.\n"
-            "- Be brief. When done, say in 1-3 lines what you did.";
+            "- Be brief. When done, say in 1-3 lines what you did and be clear about what you did.";
         if (ide_attached())
             s += "\n- You run inside the SF-IDE editor: write/edit show up live in the user's open tabs and read "
                  "returns the editor's current text, unsaved edits included. A message may end with [SF-IDE: ...] "
@@ -550,7 +550,7 @@ int App::run_turn(const std::string& user_text) {
     long long gen_tokens = 0;
     double gen_secs = 0;
     std::string last_sig, fail_key;
-    int repeats = 0, rc = 0, nudges = 0, fails = 0, checks = 0;
+    int repeats = 0, rc = 0, nudges = 0, fails = 0, checks = 0, loops = 0;
     bool empty_nudged = false;
 
     for (int step = 0;; ++step) {
@@ -594,6 +594,16 @@ int App::run_turn(const std::string& user_text) {
             }
             error(rep.error);
             return 1;
+        }
+        if (rep.looped) {
+            if (loops++) {
+                warn("the model keeps thinking in circles; stopping");
+                break;
+            }
+            note("  ↻ the model is thinking in circles; asking it to act");
+            msgs.push_back(message("user", "You were repeating the same thoughts. Stop deliberating and take the "
+                                           "next concrete step now (call a tool or answer)."));
+            continue;
         }
         if (rep.prompt_tokens >= 0) ctx_used = rep.prompt_tokens + std::max(0LL, rep.completion_tokens);
         gen_tokens += rep.completion_tokens >= 0 ? rep.completion_tokens : rep.deltas;
