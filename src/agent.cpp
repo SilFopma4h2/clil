@@ -118,6 +118,7 @@ std::string App::build_body(bool tools, const Json* extra_user, int max_tokens, 
     }
     if (cfg.temperature >= 0) b += fmt(",\"temperature\":%.3g", cfg.temperature);
     int mt = max_tokens ? max_tokens : cfg.max_tokens;
+    if (!mt && lm.ep.anthropic) mt = ctx_len > 0 ? std::min(32000, ctx_len / 4) : 8192;  // required there
     if (mt > 0) b += fmt(",\"max_tokens\":%d", mt);
     return b + "}";
 }

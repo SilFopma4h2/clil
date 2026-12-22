@@ -24,14 +24,52 @@ bool LMStudio::call(const char* method, const std::string& path, const std::stri
     }
     if (!r.ok()) {
         err = http_error_text(r);
-        if (r.status == 401 || r.status == 403) err += " (set LM_API_TOKEN to your LM Studio API token)";
+        if (r.status == 401 || r.status == 403) err += " (set LM_API_TOKEN)";
         return false;
     }
     return true;
 }
 
+bool LMStudio::list_ollama(std::vector<ModelInfo>& out, std::string& err) {
+    Json j, ps;
+    if (!call("GET", "/api/tags", "", j, err, nullptr) || !j["models"].is_arr()) return false;
+    call("GET", "/api/ps", "", ps, err, nullptr);
+    api = 3;
+    for (auto& m : j["models"].items()) {
+        ModelInfo mi;
+        mi.key = m["name"].str();
+        mi.type = mi.key.find("embed") != std::string::npos ? "embedding" : "llm";
+        mi.quant = m["details"]["quantization_level"].str();
+        mi.params = m["details"]["parameter_size"].str();
+        mi.size = m["size"].integer();
+        for (auto& p : ps["models"].items())
+            if (p["name"].str() == mi.key) mi.loaded.emplace_back(mi.key, (int)p["context_length"].integer());
+        out.push_back(std::move(mi));
+    }
+    return true;
+}
+
+// Any other OpenAI-compatible or Anthropic server: names, sometimes the context length
+bool LMStudio::list_plain(std::vector<ModelInfo>& out, std::string& err) {
+    Json j;
+    if (call("GET", "/v1/models", "", j, err, nullptr) && j["data"].is_arr()) {
+        api = 2;
+        for (auto& m : j["data"].items()) {
+            ModelInfo mi;
+            mi.key = m["id"].str();
+            mi.type = mi.key.find("embed") != std::string::npos ? "embedding" : "llm";
+            mi.max_ctx = (int)m["max_model_len"].integer(m["max_input_tokens"].integer());  // vLLM, Anthropic
+            out.push_back(std::move(mi));
+        }
+        return true;
+    }
+    return false;
+}
+
 bool LMStudio::list_models(std::vector<ModelInfo>& out, std::string& err) {
     out.clear();
+    if (ep.anthropic) return list_plain(out, err);
+    if (api == 3) return list_ollama(out, err);
     Json j;
     int st = 0;
     if (call("GET", "/api/v1/models", "", j, err, &st) && j["models"].is_arr()) {
@@ -81,18 +119,7 @@ bool LMStudio::list_models(std::vector<ModelInfo>& out, std::string& err) {
         return true;
     }
     if (st == 0) return false;
-    // Any other OpenAI-compatible server: names only
-    if (call("GET", "/v1/models", "", j, err, &st) && j["data"].is_arr()) {
-        api = 2;
-        for (auto& m : j["data"].items()) {
-            ModelInfo mi;
-            mi.key = m["id"].str();
-            mi.type = mi.key.find("embed") != std::string::npos ? "embedding" : "llm";
-            out.push_back(std::move(mi));
-        }
-        return true;
-    }
-    return false;
+    return list_ollama(out, err) || list_plain(out, err);
 }
 
 int LMStudio::load(const std::string& model, int ctx, LoadResult& res, std::string& err,
@@ -102,6 +129,14 @@ int LMStudio::load(const std::string& model, int ctx, LoadResult& res, std::stri
     if (ctx > 0) body.set("context_length", ctx);
     Json j;
     int st = 0;
+    if (api == 2) return err = "this server does not load models", -1;
+    if (api == 3) {  // a request without a prompt just loads; the server decides the context length
+        res.instance = model;
+        double t0 = now_secs();
+        bool ok = call("POST", "/api/generate", body.dump(), j, err, &st, 0, tick);
+        res.secs = now_secs() - t0;
+        return ok ? 1 : -1;
+    }
     // Loading big models takes a while: no idle timeout, ^C cancels the wait.
     if (call("POST", "/api/v1/models/load", body.dump(), j, err, &st, 0, tick)) {
         res.instance = j["instance_id"].str(model.c_str());
@@ -117,11 +152,16 @@ int LMStudio::unload(const std::string& instance, std::string& err) {
     body.set("instance_id", instance);
     Json j;
     int st = 0;
+    if (api == 3) {
+        body.set("model", instance).set("keep_alive", 0);
+        return call("POST", "/api/generate", body.dump(), j, err, &st, 60000) ? 1 : -1;
+    }
     if (call("POST", "/api/v1/models/unload", body.dump(), j, err, &st, 60000)) return 1;
     return is_missing_endpoint(st, j) ? 0 : -1;
 }
 
 int LMStudio::download(const std::string& model, Json& res, std::string& err) {
+    if (api >= 2) return err = "downloading needs LM Studio (Ollama: !ollama pull " + model + ")", -1;
     Json body = Json::object();
     body.set("model", model);
     int st = 0;
@@ -132,6 +172,77 @@ int LMStudio::download(const std::string& model, Json& res, std::string& err) {
 bool LMStudio::download_status(const std::string& job, Json& res, std::string& err) {
     int st = 0;
     return call("GET", "/api/v1/models/download/status/" + job, "", res, err, &st);
+}
+
+// ------------------------------------------------------------------ Anthropic Messages API
+
+// OpenAI chat request -> Messages request.
+static std::string to_anthropic(const std::string& body) {
+    Json in, out = Json::object(), msgs = Json::array(), tools = Json::array();
+    Json::parse(body, in);
+    out.set("model", in["model"]).set("stream", true).set("max_tokens", in["max_tokens"]);
+    out.set("cache_control", Json::object().set("type", "ephemeral"));
+    if (in["temperature"].is_num()) out.set("temperature", in["temperature"]);
+    for (auto& t : in["tools"].items()) {
+        const Json& f = t["function"];
+        tools.push(Json::object()
+                       .set("name", f["name"])
+                       .set("description", f["description"])
+                       .set("input_schema", f["parameters"]));
+    }
+    if (tools.size()) out.set("tools", tools);
+    for (auto& m : in["messages"].items()) {
+        const std::string &role = m["role"].str(), &text = m["content"].str();
+        if (role == "system") {
+            out.set("system", text);
+            continue;
+        }
+        Json c = Json::array();
+        if (role == "tool")
+            c.push(Json::object().set("type", "tool_result").set("tool_use_id", m["tool_call_id"]).set("content", text));
+        else if (!trim(text).empty())  // blank text blocks are refused
+            c.push(Json::object().set("type", "text").set("text", text));
+        for (auto& tc : m["tool_calls"].items()) {
+            Json args;
+            Json::parse(tc["function"]["arguments"].str(), args);
+            c.push(Json::object()
+                       .set("type", "tool_use")
+                       .set("id", tc["id"])
+                       .set("name", tc["function"]["name"])
+                       .set("input", args));
+        }
+        if (!c.size()) continue;
+        const char* r = role == "assistant" ? "assistant" : "user";
+        if (msgs.size() && msgs.items().back()["role"].str() == r)  // all results of one reply go in one message
+            for (auto& b : c.items())
+                msgs.items().back().find("content")->push(b);
+        else
+            msgs.push(Json::object().set("role", r).set("content", c));
+    }
+    return out.set("messages", msgs).dump();
+}
+
+// Messages stream event -> OpenAI chunk.
+static Json from_anthropic(const Json& e) {
+    const Json& b = e["content_block"].is_obj() ? e["content_block"] : e["delta"];
+    const Json& u = e["message"]["usage"].is_obj() ? e["message"]["usage"] : e["usage"];
+    const std::string& stop = b["stop_reason"].str();
+    Json out = Json::object(), d = Json::object(), fn = Json::object(), usage = Json::object();
+    if (stop == "refusal") return out.set("error", "the model refused to answer");
+    d.set("content", b["text"]).set("reasoning_content", b["thinking"]);
+    if (b["type"].str() == "tool_use" || b["partial_json"].is_str()) {
+        fn.set("name", b["name"]).set("arguments", b["partial_json"]);
+        Json tc = Json::object();
+        tc.set("index", e["index"]).set("id", b["id"]).set("function", fn);
+        d.set("tool_calls", Json::array().push(tc));
+    }
+    if (u["input_tokens"].is_num())
+        usage.set("prompt_tokens", u["input_tokens"].integer() + u["cache_read_input_tokens"].integer() +
+                                       u["cache_creation_input_tokens"].integer());
+    usage.set("completion_tokens", u["output_tokens"]);
+    Json ch = Json::object().set("delta", d);
+    if (!stop.empty()) ch.set("finish_reason", stop == "max_tokens" ? "length" : stop);
+    return out.set("choices", Json::array().push(ch)).set("usage", usage);
 }
 
 // ------------------------------------------------------------------ chat
@@ -174,6 +285,7 @@ ChatReply LMStudio::chat(const std::string& body, const ChatEvents& ev) {
         }
         Json j;
         if (!Json::parse(data, j)) return;
+        if (ep.anthropic && j["error"].is_null()) j = from_anthropic(j);
         if (!j["error"].is_null()) {
             const Json& e = j["error"];
             rep.error = e.is_str() ? e.str() : e["message"].str("server error");
@@ -181,8 +293,8 @@ ChatReply LMStudio::chat(const std::string& body, const ChatEvents& ev) {
             return;
         }
         if (j["usage"].is_obj()) {
-            rep.prompt_tokens = j["usage"]["prompt_tokens"].integer(-1);
-            rep.completion_tokens = j["usage"]["completion_tokens"].integer(-1);
+            rep.prompt_tokens = j["usage"]["prompt_tokens"].integer(rep.prompt_tokens);
+            rep.completion_tokens = j["usage"]["completion_tokens"].integer(rep.completion_tokens);
         }
         const Json& ch = j["choices"][0];
         if (ch["finish_reason"].is_str()) rep.finish = ch["finish_reason"].str();
@@ -256,7 +368,8 @@ ChatReply LMStudio::chat(const std::string& body, const ChatEvents& ev) {
         return !done;
     };
 
-    HttpResult r = http_request(ep, "POST", "/v1/chat/completions", body, opt);
+    HttpResult r = http_request(ep, "POST", ep.anthropic ? "/v1/messages" : "/v1/chat/completions",
+                                ep.anthropic ? to_anthropic(body) : body, opt);
     if (!done && starts_with(pending, "data:")) on_event(trim(pending.substr(5)));
 
     rep.interrupted = r.interrupted;

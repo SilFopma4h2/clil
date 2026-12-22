@@ -10,7 +10,7 @@
 #include "lmstudio.hpp"
 #include "state.h"
 
-#define CLIL_VERSION "0.3.0"
+#define CLIL_VERSION "0.3.5"
 
 struct Settings {
     std::string model;         // id sent as "model" (instance id or model key)
