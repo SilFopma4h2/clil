@@ -265,6 +265,8 @@ ChatReply LMStudio::chat(const std::string& body, const ChatEvents& ev) {
             rep.error = http_error_text(r);
         else if (r.status < 200 || r.status >= 300)
             rep.error = http_error_text(r);
+        else if (!done && rep.finish.empty())
+            rep.error = "the reply was cut off (stream ended early)";
     }
     double t_end = now_secs();
     rep.ttft = t_first > 0 ? t_first - t0 : t_end - t0;

@@ -29,6 +29,7 @@ constexpr const char* code = "\x1b[38;5;180m";  // fenced code in replies
 
 int term_cols();
 size_t display_width(const std::string& s);  // columns, ignoring ANSI escapes
+std::string visible(const std::string& s);   // control, zero-width and bidi characters as \uXXXX (tabs stay)
 
 // One-line activity indicator on stderr ("⠋ thinking 1.2s").
 class Spinner {

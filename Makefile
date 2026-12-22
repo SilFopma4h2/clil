@@ -8,7 +8,8 @@ CFLAGS   ?= -Oz
 LDFLAGS  ?=
 
 # Required flags live apart from CXXFLAGS so `make CXXFLAGS=...` can't drop them.
-COMMON := -Wall -Wextra -ffunction-sections -fdata-sections -MMD -MP
+# No unwind tables: there are no exceptions, and they push the binary over a 16 KB page.
+COMMON := -Wall -Wextra -ffunction-sections -fdata-sections -fno-unwind-tables -fno-asynchronous-unwind-tables -MMD -MP
 FLAGS  := -std=c++17 -fno-exceptions -fno-rtti $(COMMON)
 CFLAG  := -std=c11 -D_GNU_SOURCE $(COMMON)
 

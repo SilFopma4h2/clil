@@ -81,19 +81,37 @@ bool path_outside_cwd(const std::string& path) {
     return !(norm == root || starts_with(norm, (root + "/").c_str()));
 }
 
+static std::string arg_path(const Json& a);
+
 std::string tool_always_key(const std::string& n, const Json& a) {
-    if (n == "write" || n == "edit" || n == "insert") return path_outside_cwd(arg_str(a, {"path"})) ? "" : n;
+    if (n == "write" || n == "edit" || n == "insert") return path_outside_cwd(arg_path(a)) ? "" : n;
     if (n != "bash") return n;
     std::string c = trim(arg_str(a, {"command", "cmd"}));
     if (c.find_first_of(";&|`$<>\n(") != std::string::npos) return "";
     std::vector<std::string> w = split_args(c);
     if (w.empty()) return "";
-    for (const char* bad : {"rm", "sudo", "dd", "mkfs", "chmod", "chown", "mv", "kill", "pkill"})
-        if (w[0] == bad) return "";
-    if (w[0] == "git" && w.size() > 1 && w[1] == "push") return "";
-    return "bash:" + w[0];
+    std::string key = w[0], name = lower(key.substr(key.rfind('/') + 1));  // lower: macOS finds RM too
+    name.resize(strcspn(name.c_str(), "0123456789."));                     // python3.12, mkfs.ext4
+    if (name == "git") {
+        if (w.size() < 2 || w[1][0] == '-') return "";  // git -C x push: the subcommand is unclear
+        w[1] = " " + w[1];
+        key += w[1];
+        name += w[1];
+    }
+    // no globs, FOO=1 cmd or escape codes
+    if (key.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 /._+-") != std::string::npos)
+        return "";
+    // Destructive, or able to run any other command.
+    // shortcut: a denylist cannot be complete; switch to an allowlist if unknown wrappers become a problem.
+    if (ends_with(name, "sh") || ends_with(name, "awk") ||
+        strstr("  rm rmdir dd mkfs chmod chown mv kill pkill killall sudo doas env find fd xargs parallel sed "
+               "git push git reset git clean git checkout git restore git rm git config git rebase git bisect git submodule "
+               "python perl ruby node deno bun php lua osascript nohup time timeout nice command builtin exec eval source "
+               "watch script docker npx uv uvx ",
+               (" " + name + " ").c_str()))
+        return "";
+    return "bash:" + key;
 }
-
 
 // Models invent names for the path argument (filepath, file_name, ...): take any string key that looks like one.
 static std::string arg_path(const Json& a) {
@@ -134,7 +152,7 @@ static std::vector<std::string> marked(const std::string& text, const char* mark
     auto lines = split_lines(text);
     for (size_t i = 0; i < lines.size() && i < max; ++i)
         out.push_back(mark + lines[i]);
-    if (lines.size() > max) out.push_back(fmt("%s… +%zu lines", mark, lines.size() - max));
+    if (lines.size() > max) out.push_back(fmt("%s… %zu more line(s) hidden", mark, lines.size() - max));
     return out;
 }
 
@@ -175,7 +193,9 @@ std::string tool_title(const std::string& name, const Json& a) {
 }
 
 std::vector<std::string> tool_change_preview(const std::string& name, const Json& a) {
-    if (name == "write" || name == "insert") return marked(arg_str(a, {"content", "text"}), "+ ", 8);
+    // Same key order as tool_run: the preview must show the text that is really written.
+    if (name == "write") return marked(arg_str(a, {"content", "text"}), "+ ", 8);
+    if (name == "insert") return marked(arg_str(a, {"text", "content", "new_string"}), "+ ", 8);
     if (name == "edit") {
         size_t bad;
         auto list = edit_list(a, bad);
@@ -190,7 +210,7 @@ std::vector<std::string> tool_change_preview(const std::string& name, const Json
     }
     if (name == "bash") {
         auto lines = split_lines(arg_str(a, {"command", "cmd"}));
-        if (lines.size() > 1) return marked(arg_str(a, {"command", "cmd"}), "  ", 12);
+        if (lines.size() > 1) return marked(arg_str(a, {"command", "cmd"}), "  ", lines.size());
     }
     return {};
 }

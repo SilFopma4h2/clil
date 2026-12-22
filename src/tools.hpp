@@ -18,7 +18,7 @@ bool tool_mutates(const std::string& name);  // needs approval unless --yes
 bool tool_known(const std::string& name);
 
 // Key under which "always" is remembered for a call; "" = never remember (destructive command,
-// shell chaining, or a write outside the working directory).
+// shell chaining, a command that runs other commands, or a write outside the working directory).
 std::string tool_always_key(const std::string& name, const Json& args);
 bool path_outside_cwd(const std::string& path);
 

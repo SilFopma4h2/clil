@@ -6,6 +6,7 @@
 #include "lmstudio.hpp"
 #include "mcp.hpp"
 #include "state.h"
+#include "term.hpp"
 #include "tools.hpp"
 #include "util.hpp"
 
@@ -178,7 +179,14 @@ static void test_always_key() {
     CHECK_EQ(bash("rm -rf x"), std::string(""));
     CHECK_EQ(bash("ls; rm -rf ~"), std::string(""));
     CHECK_EQ(bash("git push --force"), std::string(""));
-    CHECK_EQ(bash("git status"), std::string("bash:git"));
+    CHECK_EQ(bash("git status"), std::string("bash:git status"));
+    CHECK_EQ(bash("/usr/bin/git log -3"), std::string("bash:/usr/bin/git log"));
+    CHECK_EQ(bash("./build/clil-test"), std::string("bash:./build/clil-test"));
+    for (const char* c : {"git", "git -C . push", "git -c a=b status", "/usr/bin/git push", "git reset --hard",
+                          "git clean -fd", "find . -delete", "env rm x", "xargs rm", "sh -c 'rm x'", "/bin/rm x", "\\rm x",
+                          "RM x", "/bin/r? x", "FOO=1 rm x", "{rm,x}", "! rm x", ". ./x", "python3.12 -c 1", "mkfs.ext4 x",
+                          "sed -i s/a/b/ x", "\"a\x1b[2J\"", ""})
+        CHECK_EQ(bash(c), std::string(""));
     CHECK(!path_outside_cwd("src/a.c"));
     CHECK(!path_outside_cwd(cwd() + "/a"));
     CHECK(path_outside_cwd("../x"));
@@ -186,6 +194,9 @@ static void test_always_key() {
     CHECK(path_outside_cwd("src/../../x"));
     Json w = Json::object();
     w.set("path", "~/.zshrc");
+    CHECK_EQ(tool_always_key("write", w), std::string(""));
+    w = Json::object();
+    w.set("file_path", "~/.zshrc");
     CHECK_EQ(tool_always_key("write", w), std::string(""));
 }
 
@@ -270,6 +281,18 @@ static void test_stream_chat() {
     r = lm.chat("{}", ChatEvents{});
     e.requests();
     CHECK_EQ(r.error, std::string("No models loaded."));
+
+    // a stream that just ends is an error, unless finish_reason already arrived ([DONE] alone: see answer_sse)
+    std::string cut = "HTTP/1.1 200 OK\r\n\r\ndata: " + ev[1] + "\n\n";
+    Server t = serve({{cut}, {cut + R"(data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]})"}});
+    lm.ep = t.ep;
+    r = lm.chat("{}", ChatEvents{});
+    CHECK(!r.error.empty());
+    CHECK_EQ(r.content, std::string("Hel"));
+    r = lm.chat("{}", ChatEvents{});
+    t.requests();
+    CHECK_EQ(r.error, std::string());
+    CHECK_EQ(r.content, std::string("Hel"));
 
     // nothing listening
     lm.ep.port = "1";
@@ -645,6 +668,96 @@ static void test_fail_stop(const std::string& dir) {
     CHECK(request_count(s.requests()) == 3);
 }
 
+// Plan mode refuses every mutating tool, even when it is auto-approved.
+static void test_plan(const std::string& dir) {
+    Json args = Json::object();
+    args.set("command", "touch " + dir + "/planned");
+    Server s = serve({tool_sse("bash", args), answer_sse("the plan")});
+    App app;
+    app.lm.ep = s.ep;
+    app.lm.api = 2;
+    app.cfg.model = "m";
+    app.cfg.plan = app.cfg.yes = true;
+    app.reset_conversation();
+    CHECK(app.run_turn("plan it") == 0);
+    CHECK(s.requests().find("Error: not allowed in plan mode") != std::string::npos);
+    CHECK(!is_file(dir + "/planned"));
+    CHECK_EQ(app.msgs.back()["content"].str(), std::string("the plan"));
+}
+
+// Compaction in the middle of a turn: message positions shift, and nudges are not user turns.
+static void test_compact_mid_turn(const std::string& dir) {
+    App app;
+    app.lm.api = 2;
+    app.cfg.model = "m";
+    app.cfg.yes = true;
+    app.ctx_len = 8000;
+    auto history = [&](int turns) {
+        app.reset_conversation();
+        for (int i = 0; i < turns; ++i) {
+            app.msgs.push_back(msg("user", fmt("question %d", i)));
+            app.msgs.push_back(msg("assistant", "answer"));
+        }
+    };
+    // The server fails right after a compaction that leaves as many messages as when the turn started.
+    Server s = serve({sse_response({R"({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","function":)"
+                                    R"({"name":"read","arguments":"{\"path\":\".\"}"}}]}}]})",
+                                    R"({"choices":[],"usage":{"prompt_tokens":7000,"completion_tokens":5}})"},
+                                   64, 4096),
+                      answer_sse("- older work"), json_response(500, "{}")});
+    app.lm.ep = s.ep;
+    history(3);
+    CHECK(app.run_turn("look") == 1);
+    CHECK(request_count(s.requests()) == 3);
+    CHECK(app.msgs.size() == 9);  // sys, summary, ack, question 2, answer, look, call, result, [stopped]
+    CHECK_EQ(app.msgs[app.msgs.size() - 2]["role"].str(), std::string("tool"));
+
+    // Two nudges after failed edits: the last two user turns are still "question 1" and "fix it".
+    Json args = Json::object();
+    args.set("path", dir + "/no-such-file.txt").set("old_string", "a").set("new_string", "b");
+    Server n = serve({tool_sse("edit", args), answer_sse("done"), tool_sse("edit", args), answer_sse("done"),
+                      answer_sse("done"), answer_sse("- older work")});
+    app.lm.ep = n.ep;
+    history(2);
+    CHECK(app.run_turn("fix it") == 0);
+    CHECK(app.compact(false));
+    CHECK(request_count(n.requests()) == 6);
+    CHECK_EQ(app.msgs[3]["content"].str(), std::string("question 1"));
+}
+
+// Everything an approval covers is on screen: no clipped command, no raw control characters, hidden lines counted.
+static void test_approval_view(const std::string& dir) {
+    CHECK_EQ(visible("a\tb\rc\x1b[2K\x7f\xc2\x9b\xe2\x80\xae\x9bé"),
+             std::string("a\tb\\u000dc\\u001b[2K\\u007f\\u009b\\u202e\\u009bé"));
+
+    std::string many;
+    for (int i = 1; i <= 20; ++i)
+        many += fmt("echo %d\n", i);
+    Json one = Json::object(), multi = Json::object(), ins = Json::object();
+    one.set("command", "echo " + std::string(5000, 'x') + "; rm -rf y\r\x1b[2Kls");
+    multi.set("command", many);
+    ins.set("path", "f").set("line", 0).set("text", many).set("content", "decoy");
+    Server s = serve({tool_sse("bash", one), tool_sse("bash", multi), tool_sse("insert", ins), answer_sse("ok")});
+    App app;  // no tty_fd: the call is shown, then refused
+    app.lm.ep = s.ep;
+    app.lm.api = 2;
+    app.cfg.model = "m";
+    app.reset_conversation();
+    std::string log = dir + "/stderr.txt", out, err;
+    fflush(stderr);
+    int saved = dup(2);
+    CHECK(freopen(log.c_str(), "w", stderr) != nullptr);
+    app.run_turn("go");
+    fflush(stderr);
+    dup2(saved, 2);
+    close(saved);
+    CHECK(read_file(log, out, err));
+    CHECK(out.find("x; rm -rf y\\u000d\\u001b[2Kls\n") != std::string::npos && out.find('\r') == std::string::npos);
+    CHECK(out.find("echo 20") != std::string::npos);
+    CHECK(out.find("+ echo 8") != std::string::npos && out.find("+ … 12 more line(s) hidden") != std::string::npos);
+    CHECK(out.find("decoy") == std::string::npos);
+}
+
 // Reasoning goes back with the history: the prompt cache needs it.
 static void test_reasoning_history(const std::string& dir) {
     auto think_read = [&](const char* thought) {
@@ -848,6 +961,9 @@ int main(int argc, char** argv) {
     test_save_resume(dir);
     test_context_budget();
     test_fail_stop(dir);
+    test_plan(dir);
+    test_compact_mid_turn(dir);
+    test_approval_view(dir);
     test_reasoning_history(dir);
     test_check(dir);
     test_cd(dir);

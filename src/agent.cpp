@@ -31,6 +31,11 @@ static Json message(const char* role, const std::string& content) {
     return m;
 }
 
+// Our own mid-turn prompts; the prefix tells them apart from what the user typed.
+static Json nudge(const std::string& content) {
+    return message("user", "[clil] " + content);
+}
+
 static const Json& tool_schema_cache() {
     static Json s;
     static int gen = -1;
@@ -211,7 +216,7 @@ void App::fit_context(bool mid_turn, size_t incoming) {
     if (compact(true)) {
         // A kept tail ends in a tool result, so only a full summary needs the nudge.
         if (mid_turn && msgs.back()["role"].str() == "assistant")
-            msgs.push_back(message("user", "Continue with the task."));
+            msgs.push_back(nudge("Continue with the task."));
     } else {
         drop_oldest();
     }
@@ -227,7 +232,7 @@ bool App::compact(bool automatic) {
     size_t keep = msgs.size(), users = 0, tail_chars = 0;
     for (size_t i = msgs.size(); i-- > 1;) {
         tail_chars += message_chars(msgs[i]);
-        if (msgs[i]["role"].str() == "user" && ++users == 2) {
+        if (msgs[i]["role"].str() == "user" && !starts_with(msgs[i]["content"].str(), "[clil] ") && ++users == 2) {
             if (i > 1 && (double)tail_chars / 3.5 <= (ctx_len > 0 ? ctx_len : 8192) / 4.0) keep = i;
             break;
         }
@@ -470,8 +475,8 @@ int App::approve(const std::string& tool, const Json& args, std::string& feedbac
         return 0;
     }
     LineEditor ed(tty_fd);
-    std::string prompt = fmt("  %sallow %s?%s [Y]es / [n]o / [a]lways, or type instructions: ", ce(ansi::yellow),
-                             tool.c_str(), ce(ansi::reset));
+    std::string prompt = fmt("  %sallow %s?%s [Y]es / [n]o%s%s, or type instructions: ", ce(ansi::yellow),
+                             tool.c_str(), ce(ansi::reset), key.empty() ? "" : " / [a]lways ", key.c_str());
     std::string ans;
     LineEditor::Result r = ed.read(prompt, display_width(prompt), ans);
     if (r != LineEditor::Line) return -1;
@@ -491,22 +496,25 @@ std::string App::exec_tool(const ToolCall& c, bool& stop) {
     Json args;
     std::string perr;
     bool parsed = Json::parse(c.args, args, &perr) && args.is_obj();
-    std::string title = parsed ? tool_title(c.name, args) : "(invalid arguments)";
+    std::string title = parsed ? visible(tool_title(c.name, args)) : "(invalid arguments)";
     std::string head =
-        fmt("%s●%s %s%s%s ", ce(ansi::green), ce(ansi::reset), ce(ansi::bold), c.name.c_str(), ce(ansi::reset));
+        fmt("%s●%s %s%s%s ", ce(ansi::green), ce(ansi::reset), ce(ansi::bold), visible(c.name).c_str(), ce(ansi::reset));
     size_t room = (size_t)std::max(20, cols - (int)c.name.size() - 4);
-    fprintf(stderr, "%s%s\n", head.c_str(), utf8_clip(title, room).c_str());
+    if (!tool_mutates(c.name)) title = utf8_clip(title, room);  // what needs approval is shown in full, wrapped
+    fprintf(stderr, "%s%s\n", head.c_str(), title.c_str());
     if (!parsed)
         return "Error: arguments are not a valid JSON object (" + perr + "). Call the tool again with valid JSON.";
     if (!tool_known(c.name)) return "Error: unknown tool '" + c.name + "'; available: bash, read, search, write, edit, insert.";
 
-    if (cfg.plan && (c.name == "write" || c.name == "edit" || c.name == "insert")) {
-        return "Not allowed in plan mode; reply with a plan.";
+    if (cfg.plan && tool_mutates(c.name)) {
+        return "Error: not allowed in plan mode; use read or search, then reply with a plan.";
     }
     if (tool_mutates(c.name)) {
         for (auto& l : tool_change_preview(c.name, args)) {
             const char* col = l[0] == '+' ? ansi::green : l[0] == '-' ? ansi::red : ansi::dim;
-            fprintf(stderr, "  %s%s%s\n", ce(col), utf8_clip(l, room).c_str(), ce(ansi::reset));
+            l = visible(l);
+            if (c.name != "bash") l = utf8_clip(l, room);
+            fprintf(stderr, "  %s%s%s\n", ce(col), l.c_str(), ce(ansi::reset));
         }
         std::string feedback;
         int v = approve(c.name, args, feedback);
@@ -547,8 +555,7 @@ int App::run_turn(const std::string& user_text) {
     changed = false;
     tool_new_turn();
     fit_context(false, user_text.size());
-    size_t turn_start = msgs.size();
-    msgs.push_back(message("user", cfg.plan ? user_text + "\n\n[Plan mode: read only, reply with a plan.]"
+    msgs.push_back(message("user", cfg.plan ? user_text + "\n\n[Plan mode: use only read and search, reply with a plan.]"
                                             : user_text));
     long long gen_tokens = 0;
     double gen_secs = 0;
@@ -583,10 +590,9 @@ int App::run_turn(const std::string& user_text) {
 
         std::string clean = strip_think(rep.content);
         if (rep.interrupted || !rep.error.empty()) {
-            bool unanswered = msgs.size() == turn_start + 1;
             if (!clean.empty())
                 msgs.push_back(message("assistant", clean + (rep.interrupted ? " [interrupted]" : "")));
-            else if (unanswered)
+            else if (step == 0)
                 msgs.pop_back();  // nothing came back: forget the question
             else
                 msgs.push_back(message("assistant", "[stopped]"));
@@ -604,8 +610,8 @@ int App::run_turn(const std::string& user_text) {
                 break;
             }
             note("  ↻ the model is thinking in circles; asking it to act");
-            msgs.push_back(message("user", "You were repeating the same thoughts. Stop deliberating and take the "
-                                           "next concrete step now (call a tool or answer)."));
+            msgs.push_back(nudge("You were repeating the same thoughts. Stop deliberating and take the "
+                                 "next concrete step now (call a tool or answer)."));
             continue;
         }
         if (rep.prompt_tokens >= 0) ctx_used = rep.prompt_tokens + std::max(0LL, rep.completion_tokens);
@@ -645,10 +651,10 @@ int App::run_turn(const std::string& user_text) {
             for (auto& p : failed_changes)
                 paths += (paths.empty() ? "" : ", ") + p;
             note("  ↻ the change to " + paths + " failed; asking the model to fix it");
-            msgs.push_back(message("user", "Your last change to " + paths +
-                                               " FAILED, so the file is unchanged. Do not claim it worked. Call the "
-                                               "tool again, copying old_string exactly from the file content shown "
-                                               "in the error (or use write with the full new content)."));
+            msgs.push_back(nudge("Your last change to " + paths +
+                                 " FAILED, so the file is unchanged. Do not claim it worked. Call the "
+                                 "tool again, copying old_string exactly from the file content shown "
+                                 "in the error (or use write with the full new content)."));
             continue;
         }
         if (calls.empty() && clean.empty() && !pr.answered() && rep.finish != "length" && !empty_nudged) {
@@ -656,7 +662,7 @@ int App::run_turn(const std::string& user_text) {
             empty_nudged = true;
             note("  ↻ empty reply; asking the model to continue");
             msgs.pop_back();
-            msgs.push_back(message("user", "Continue with the task."));
+            msgs.push_back(nudge("Continue with the task."));
             continue;
         }
         if (calls.empty() && changed && !cfg.check.empty()) {
@@ -667,8 +673,8 @@ int App::run_turn(const std::string& user_text) {
                 note("  ✓ " + cfg.check);
             } else if (!g_interrupted && checks++ < 2) {
                 note("  ✗ " + cfg.check + " failed; asking the model to fix it");
-                msgs.push_back(message("user", "The check `" + cfg.check + "` failed after your changes:\n" + o.text +
-                                                   "\nFix the problem."));
+                msgs.push_back(nudge("The check `" + cfg.check + "` failed after your changes:\n" + o.text +
+                                     "\nFix the problem."));
                 continue;
             } else {
                 warn("check failed: " + cfg.check);

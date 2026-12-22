@@ -279,7 +279,7 @@ static const CmdInfo kCmds[] = {
     {"/echo <text>", "echo back input text"},
     {"/init", "write AGENTS.md (model) and a CLIL.md template for your own instructions"},
     {"/yes", "toggle auto-approve (Shift-Tab: normal/plan/yolo)"},
-    {"/plan", "toggle plan mode (no file changes)"},
+    {"/plan", "toggle plan mode (read and search only)"},
     {"/think", "toggle showing the model's reasoning"},
     {"/undo", "restore the files the last write/edit calls changed"},
     {"/diff", "show the working directory's changes (git diff)"},
@@ -714,7 +714,7 @@ bool App::command(const std::string& line) {
         note(cfg.yes ? "auto-approve on: bash/write/edit run without asking" : "auto-approve off");
     } else if (cmd == "/plan") {
         cfg.plan = !cfg.plan, cfg.yes = false;
-        note(cfg.plan ? "plan mode on: no file changes" : "plan mode off");
+        note(cfg.plan ? "plan mode on: read and search only" : "plan mode off");
     } else if (cmd == "/think") {
         cfg.think = !cfg.think;
         note(cfg.think ? "showing reasoning" : "hiding reasoning");

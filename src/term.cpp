@@ -60,6 +60,20 @@ size_t display_width(const std::string& s) {
     return w;
 }
 
+std::string visible(const std::string& s) {
+    std::string out;
+    for (size_t i = 0, l; i < s.size(); i += l) {
+        l = utf8_len((const unsigned char*)s.data() + i, s.size() - i);
+        unsigned cp = l ? decode_cp(s, i, l) : (unsigned char)s[i];
+        if (!l || (cp < 0x20 && cp != '\t') || (cp >= 0x7F && cp < 0xA0) || (cp >= 0x200B && cp <= 0x200F) ||
+            (cp >= 0x2028 && cp <= 0x202E) || (cp >= 0x2066 && cp <= 0x2069))
+            out += fmt("\\u%04x", cp), l = std::max<size_t>(l, 1);
+        else
+            out.append(s, i, l);
+    }
+    return out;
+}
+
 // ---------------------------------------------------------------- spinner
 
 void Spinner::start(const std::string& label) {

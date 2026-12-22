@@ -183,7 +183,12 @@ Before asking, clil shows the change: a diff for `edit`, the start of the
 file for `write`, the command for `bash`. Your answer can be:
 
 - **Enter** or `y`: allow it.
-- `a`: always allow this tool for the rest of the session.
+- `a`: always allow this for the rest of the session. The question shows what
+  that covers: a tool (`write`), or for `bash` one command with any arguments
+  (`bash:ls`), for git one subcommand (`bash:git status`). It is not offered for
+  destructive commands (`rm`, `git push`, `git reset`), commands that run other
+  commands (`find`, `env`, `sh`, `python`), pipes and chains, git flags before the
+  subcommand (`git -C`), or writes outside the working directory.
 - `n`: deny it and stop.
 - Anything else: deny it and pass your text to the model as an instruction.
 
