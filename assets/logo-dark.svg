@@ -1,17 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="260" height="80" viewBox="0 0 13 4" shape-rendering="crispEdges" role="img" aria-label="clil">
+<svg xmlns="http://www.w3.org/2000/svg" width="260" height="100" viewBox="0 0 260 100" fill="none" stroke-width="16" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="clil">
   <title>clil</title>
-  <g fill="#FF7A2E">
-    <rect x="0" y="0" width="1" height="1"/>
-    <rect x="1" y="1" width="1" height="2"/>
-    <rect x="0" y="3" width="1" height="1"/>
+  <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="8" x2="0" y2="92">
+    <stop stop-color="#FFB02E"/>
+    <stop offset=".5" stop-color="#FF7A2E"/>
+    <stop offset="1" stop-color="#FF4D5E"/>
+  </linearGradient>
+  <path d="M12 12 50 50 12 88" stroke="url(#g)"/>
+  <g stroke="#F2F2F0">
+    <path d="M136 47.4a25 25 0 1 0 0 35.2"/>
+    <path d="M168 12v76M208 46v42M248 12v76"/>
   </g>
-  <g fill="#F2F2F0">
-    <rect x="4" y="1" width="1" height="3"/>
-    <rect x="5" y="1" width="2" height="1"/>
-    <rect x="5" y="3" width="2" height="1"/>
-    <rect x="8" y="0" width="1" height="4"/>
-    <rect x="10" y="0" width="1" height="1"/>
-    <rect x="10" y="2" width="1" height="2"/>
-    <rect x="12" y="0" width="1" height="4"/>
-  </g>
+  <circle cx="208" cy="15" r="11" fill="#FFB02E"/>
 </svg>

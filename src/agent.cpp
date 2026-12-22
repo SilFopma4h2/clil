@@ -48,15 +48,14 @@ std::string App::system_prompt() const {
     std::string s;
     if (cfg.tools) {
         s = "You are clil, a coding agent working in the user's terminal.\n"
-            "OS: " +
-            os + " (" + u.machine + "). Working directory: " + cwd() + ". Date: " + date +
-            ".\n"
             "Use the tools to inspect and change files and to run commands; never guess file contents.\n"
             "- Use search to find code instead of guessing paths.\n"
             "- Read a file before editing it; copy old_string exactly from the file.\n"
             "- If a tool returns Error, fix the call and retry; never claim success after an error.\n"
             "- Shell commands must be non-interactive.\n"
-            "- Be brief. When done, say in 1-3 lines what you did.";
+            "- Put independent tool calls in one reply. After a successful write/edit/insert, do not read the file "
+            "back just to check it.\n"
+            "- Be brief. When done, say in 1-3 lines what you did and be clear about what you did.";
         if (ide_attached())
             s += "\n- You run inside the SF-IDE editor: write/edit show up live in the user's open tabs and read "
                  "returns the editor's current text, unsaved edits included. A message may end with [SF-IDE: ...] "
@@ -76,6 +75,9 @@ std::string App::system_prompt() const {
     if (cfg.tools && !sk.empty())
         s += "\n\nSkills: when a task matches one, read its SKILL.md with read and follow it." + utf8_clip(sk, 1500);
     if (!cfg.system_extra.empty()) s += "\n\n" + cfg.system_extra;
+    // Last, so everything before it stays the same prompt-cache prefix in every directory and on every day.
+    if (cfg.tools)
+        s += fmt("\n\nOS: %s (%s). Working directory: %s. Date: %s.", os.c_str(), u.machine, cwd().c_str(), date);
     return s;
 }
 
@@ -118,7 +120,7 @@ std::string App::build_body(bool tools, const Json* extra_user, int max_tokens, 
 // ------------------------------------------------------------- context budget
 
 static size_t message_chars(const Json& m) {
-    size_t n = m["content"].str().size() + 16;
+    size_t n = m["content"].str().size() + m["reasoning_content"].str().size() + 16;
     for (auto& tc : m["tool_calls"].items())
         n += tc["function"]["arguments"].str().size() + 40;
     return n;
@@ -161,6 +163,7 @@ size_t App::prune_history(size_t keep) {
                 ++n;
             }
         } else if (role == "assistant") {
+            n += m.erase("reasoning_content");
             Json* tcs = m.find("tool_calls");
             if (!tcs) continue;
             for (auto& tc : tcs->items()) {
@@ -202,7 +205,7 @@ void App::fit_context(bool mid_turn, size_t incoming) {
     size_t n = prune_history(3);
     long long after = estimate_tokens();
     if (n)
-        note(fmt("context %s/%s: trimmed %zu old tool results (~%s tokens)", human_tokens(before).c_str(),
+        note(fmt("context %s/%s: trimmed %zu old items (~%s tokens)", human_tokens(before).c_str(),
                  human_ctx(ctx_len).c_str(), n, human_tokens(after).c_str()));
     if (after <= limit) return;
     if (compact(true)) {
@@ -497,6 +500,9 @@ std::string App::exec_tool(const ToolCall& c, bool& stop) {
         return "Error: arguments are not a valid JSON object (" + perr + "). Call the tool again with valid JSON.";
     if (!tool_known(c.name)) return "Error: unknown tool '" + c.name + "'; available: bash, read, search, write, edit, insert.";
 
+    if (cfg.plan && (c.name == "write" || c.name == "edit" || c.name == "insert")) {
+        return "Not allowed in plan mode; reply with a plan.";
+    }
     if (tool_mutates(c.name)) {
         for (auto& l : tool_change_preview(c.name, args)) {
             const char* col = l[0] == '+' ? ansi::green : l[0] == '-' ? ansi::red : ansi::dim;
@@ -542,11 +548,12 @@ int App::run_turn(const std::string& user_text) {
     tool_new_turn();
     fit_context(false, user_text.size());
     size_t turn_start = msgs.size();
-    msgs.push_back(message("user", user_text));
+    msgs.push_back(message("user", cfg.plan ? user_text + "\n\n[Plan mode: read only, reply with a plan.]"
+                                            : user_text));
     long long gen_tokens = 0;
     double gen_secs = 0;
     std::string last_sig, fail_key;
-    int repeats = 0, rc = 0, nudges = 0, fails = 0, checks = 0;
+    int repeats = 0, rc = 0, nudges = 0, fails = 0, checks = 0, loops = 0;
     bool empty_nudged = false;
 
     for (int step = 0;; ++step) {
@@ -591,6 +598,16 @@ int App::run_turn(const std::string& user_text) {
             error(rep.error);
             return 1;
         }
+        if (rep.looped) {
+            if (loops++) {
+                warn("the model keeps thinking in circles; stopping");
+                break;
+            }
+            note("  ↻ the model is thinking in circles; asking it to act");
+            msgs.push_back(message("user", "You were repeating the same thoughts. Stop deliberating and take the "
+                                           "next concrete step now (call a tool or answer)."));
+            continue;
+        }
         if (rep.prompt_tokens >= 0) ctx_used = rep.prompt_tokens + std::max(0LL, rep.completion_tokens);
         gen_tokens += rep.completion_tokens >= 0 ? rep.completion_tokens : rep.deltas;
         gen_secs += rep.gen_secs;
@@ -602,6 +619,8 @@ int App::run_turn(const std::string& user_text) {
         std::vector<ToolCall> calls = rep.calls;
         if (calls.empty() && cfg.tools) extract_text_tool_calls(clean, calls);
         Json am = message("assistant", clean);
+        // Without it the chat template renders this reply differently and the prompt cache misses.
+        if (!rep.reasoning.empty()) am.set("reasoning_content", rep.reasoning);
         if (!calls.empty()) {
             Json tcs = Json::array();
             for (auto& c : calls) {

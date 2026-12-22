@@ -31,7 +31,7 @@ const std::string& Json::str() const {
     return t_ == Str ? s_ : kEmpty;
 }
 
-Json& Json::set(const std::string& key, Json v) {
+Json& Json::set(const char* key, Json v) {
     if (t_ != Obj) *this = object();
     for (auto& m : o_)
         if (m.first == key) {

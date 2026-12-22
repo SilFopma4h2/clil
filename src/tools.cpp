@@ -516,7 +516,7 @@ ToolOutput run_edits(const std::string& path, const std::vector<std::pair<std::s
     if (!write_file(p, data, err)) return fail(err);
     remember(p);
     ToolOutput o;
-    o.text = fmt("Edited %s: %zu edits applied (use read to see the result)", path.c_str(), list.size()) + note;
+    o.text = fmt("Edited %s: %zu edits applied", path.c_str(), list.size()) + note;
     o.summary = plural(list.size(), "edit");
     return o;
 }
@@ -691,7 +691,7 @@ ToolOutput run_bash(const std::string& cmd, size_t cap, int timeout_s) {
     char buf[8192];
     for (;;) {
         if (eof) {
-            usleep(50000);
+            usleep(2000);
         } else {
             pollfd p{pfd[0], POLLIN, 0};
             if (poll(&p, 1, 100) > 0) {

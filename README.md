@@ -4,16 +4,17 @@
     <img src="assets/logo-light.svg" alt="clil" width="260">
   </picture>
 </p>
-<p align="center">A tiny terminal coding agent for LM Studio</p>
+<p align="center"><b>C</b>ommand <b>L</b>ine, <b>I</b>ntelligence <b>L</b>ocal<br>A tiny terminal coding agent for LM Studio</p>
 
-`clil` is a coding agent for your terminal that runs entirely on local models
+`clil` (Command Line, Intelligence Local) is a coding agent for your terminal that runs entirely on local models
 served by [LM Studio](https://lmstudio.ai). It is written in plain C++17 with
 no dependencies (no libcurl, no JSON library, no readline), so it stays out of
 the way of the model that needs your laptop's RAM and GPU.
 
 ```
-▀▄  ▄▄▄ █ ▀ █   clil 0.2.0 · LM Studio 127.0.0.1:1234
-▄▀  █▄▄ █ █ █   qwen/qwen3-coder-30b (ctx 32k) · tools · /help
+▀█▄        ██ ▀▀ ██
+  ██  ▄█▀▀ ██ ██ ██   clil 0.2.0 · LM Studio 127.0.0.1:1234
+▄█▀   ▀█▄▄ ██ ██ ██   qwen/qwen3-coder-30b (ctx 32k) · tools · /help
 
 › add a --verbose flag to main.cpp and make sure it still builds
 ● read  src/main.cpp
@@ -48,8 +49,9 @@ Added `--verbose` (sets `verbose`), build passes.
   nothing gets re-processed between turns. When the context gets about 75%
   full, clil trims old tool output in one go. If that is not enough, it has
   the model summarize the conversation.
-- Reasoning (`<think>…</think>` / `reasoning_content`) is shown to you, but
-  never sent back to the model.
+- Reasoning that arrives as `reasoning_content` is sent back with the history, so
+  the prompt cache still matches; it is dropped from old messages when the context
+  fills up. `<think>…</think>` inside the answer text is shown but not sent back.
 
 ## Install (macOS)
 

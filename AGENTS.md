@@ -1,4 +1,4 @@
-# Agent Instructions: clil
+# Agent Instructions: clil (Command Line, Intelligence Local)
 
 ## Build & Test
 - **Build**: `make` (generates `./clil`)

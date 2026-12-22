@@ -289,7 +289,7 @@ void LineEditor::update_menu() {
     if (sel_ >= items_.size()) sel_ = 0;
 }
 
-LineEditor::Result LineEditor::read(const std::string& prompt, size_t pw, std::string& out) {
+LineEditor::Result LineEditor::read(std::string prompt, size_t pw, std::string& out) {
     out.clear();
     if (!raw(true)) {  // not a terminal: plain line read
         char ch;
@@ -387,6 +387,8 @@ LineEditor::Result LineEditor::read(const std::string& prompt, size_t pw, std::s
                     sel_ = (sel_ + items_.size() - 1) % items_.size();
                 else if (f == 'B' && !items_.empty())
                     sel_ = (sel_ + 1) % items_.size();
+                else if (f == 'Z' && shift_tab)
+                    prompt = shift_tab(pw);
                 else if (f == 'A')
                     hist_go(-1);
                 else if (f == 'B')

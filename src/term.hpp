@@ -54,10 +54,12 @@ public:
     using MenuItems = std::vector<std::pair<std::string, std::string>>;  // name, description
     // Live list under the prompt while the line is a bare "/word".
     std::function<void(const std::string& word, MenuItems& out)> menu;
+    // Shift-Tab: returns the new prompt and sets its visible width.
+    std::string (*shift_tab)(size_t& prompt_width) = nullptr;
 
     explicit LineEditor(int fd) : fd_(fd) {}
     // `prompt` may contain ANSI codes; `prompt_width` is its visible width.
-    Result read(const std::string& prompt, size_t prompt_width, std::string& out);
+    Result read(std::string prompt, size_t prompt_width, std::string& out);
 
     void history_load(const std::string& path);
     void history_add(const std::string& line);
