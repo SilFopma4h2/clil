@@ -8,10 +8,11 @@ struct Endpoint {
     std::string host = "127.0.0.1";
     std::string port = "1234";
     std::string token;  // optional bearer token (LM_API_TOKEN)
+    bool anthropic = false;  // anthropic://: speak the Messages API
     std::string str() const { return host + ":" + port; }
 };
 
-// Accepts "host", "host:port", "[::1]:port" and "http://host:port/...".
+// Accepts "host", "host:port", "[::1]:port" and "http://host:port/..." (or anthropic://).
 bool parse_endpoint(const std::string& in, Endpoint& ep, std::string& err);
 
 struct HttpResult {

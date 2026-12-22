@@ -30,6 +30,7 @@ static void usage() {
            "  -m, --model NAME     model to use (env LMSTUDIO_MODEL; default: the loaded model)\n"
            "  -H, --host HOST:PORT LM Studio server (env LMSTUDIO_HOST; default 127.0.0.1:1234)\n"
            "                       several, comma separated: the least loaded one is used\n"
+           "                       Ollama and OpenAI servers are detected; anthropic://HOST:PORT for the Messages API\n"
            "      --slots N        requests per server that all clil's run at once (env CLIL_SLOTS; default: the model's \"parallel\")\n"
            "  -c, --ctx N          context length when clil loads a model\n"
            "  -s, --system TEXT    extra system instructions\n"
@@ -46,7 +47,7 @@ static void usage() {
            "      --no-color       disable colours (also NO_COLOR)\n"
            "  -V, --version\n"
            "  -h, --help\n\n"
-           "env: LM_API_TOKEN (if LM Studio requires authentication)\n"
+           "env: LM_API_TOKEN (if the server requires authentication)\n"
            "In a session type /help for commands.\n");
 }
 
@@ -78,7 +79,7 @@ static void banner(App& app, bool reachable, const std::string& err) {
         line1 += "\x1b[0m · \x1b[33mLM Studio not reachable";
         line2 += err;
     } else {
-        line1 += " · LM Studio " + app.lm.ep.str();
+        line1 += std::string(" · ") + app.lm.server_name() + " " + app.lm.ep.str();
         if (app.cfg.model.empty())
             line2 = "\x1b[33mno model loaded\x1b[90m";
         else {

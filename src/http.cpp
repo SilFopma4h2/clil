@@ -16,10 +16,12 @@
 bool parse_endpoint(const std::string& in, Endpoint& ep, std::string& err) {
     std::string s = trim(in);
     size_t k = s.find("://");
+    bool anthropic = false;
     if (k != std::string::npos) {
         std::string scheme = lower(s.substr(0, k));
-        if (scheme != "http") {
-            err = "only http:// is supported (LM Studio serves plain HTTP)";
+        anthropic = scheme == "anthropic";
+        if (scheme != "http" && !anthropic) {
+            err = "only http:// and anthropic:// (both without TLS) are supported";
             return false;
         }
         s = s.substr(k + 3);
@@ -51,6 +53,7 @@ bool parse_endpoint(const std::string& in, Endpoint& ep, std::string& err) {
     }
     ep.host = host;
     ep.port = port;
+    ep.anthropic = anthropic;
     return true;
 }
 
@@ -179,7 +182,8 @@ HttpResult http_request(const Endpoint& ep, const char* method, const std::strin
     }
     std::string req = std::string(method) + " " + path + " HTTP/1.1\r\nHost: " + ep.str() +
                       "\r\nUser-Agent: clil\r\nAccept: " + opt.accept + "\r\nConnection: close\r\n";
-    if (!ep.token.empty()) req += "Authorization: Bearer " + ep.token + "\r\n";
+    if (ep.anthropic) req += "anthropic-version: 2023-06-01\r\n";
+    if (!ep.token.empty()) req += (ep.anthropic ? "x-api-key: " : "Authorization: Bearer ") + ep.token + "\r\n";
     if (!body.empty() || strcmp(method, "POST") == 0)
         req += "Content-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) + "\r\n";
     req += "\r\n";

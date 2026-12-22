@@ -1,5 +1,6 @@
 // LM Studio client: native REST API (/api/v1, falling back to /api/v0) for
 // model management, OpenAI-compatible /v1/chat/completions for chat.
+// Also Ollama (/api/tags, /api/ps, /api/generate), plain OpenAI servers and the Anthropic Messages API.
 #pragma once
 #include <functional>
 #include <string>
@@ -51,8 +52,11 @@ public:
     Endpoint ep;
     int slots = 0;        // requests per server that clil's run at once; 0: what the loaded model allows
     int model_slots = 1;  // that, as reported by LM Studio ("parallel")
-    int api = -1;  // detected API: 1 = /api/v1, 0 = /api/v0, 2 = plain OpenAI server, -1 unknown
+    int api = -1;  // detected API: 1 = /api/v1, 0 = /api/v0, 2 = plain OpenAI or Anthropic server, 3 = Ollama, -1 unknown
 
+    const char* server_name() const {
+        return ep.anthropic ? "Anthropic" : api == 2 ? "OpenAI" : api == 3 ? "Ollama" : "LM Studio";
+    }
     bool list_models(std::vector<ModelInfo>& out, std::string& err);
     // Returns 1 on success, 0 if the server lacks the endpoint (older LM Studio), -1 on error.
     int load(const std::string& model, int ctx, LoadResult& res, std::string& err, const std::function<void()>& tick);
@@ -64,6 +68,8 @@ public:
     ChatReply chat(const std::string& body, const ChatEvents& ev);
 
 private:
+    bool list_ollama(std::vector<ModelInfo>& out, std::string& err);
+    bool list_plain(std::vector<ModelInfo>& out, std::string& err);
     bool call(const char* method, const std::string& path, const std::string& body, Json& out, std::string& err,
               int* status, int timeout_ms = 15000, const std::function<void()>& tick = nullptr);
 };

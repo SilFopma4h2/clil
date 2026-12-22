@@ -73,7 +73,9 @@ void App::select_model(const std::string& id) {
         for (auto& li : m->loaded)
             if (li.first == id || m->loaded.size() == 1) ctx_len = li.second;
         if (m->parallel > 1) lm.model_slots = m->parallel;
+        if (lm.api == 2) ctx_len = m->max_ctx;
     }
+    if (!ctx_len && lm.api >= 2) ctx_len = cfg.load_ctx;  // -c: the server does not tell
     announce();
 }
 
@@ -640,10 +642,10 @@ bool App::command(const std::string& line) {
         std::vector<ModelInfo> models;
         std::string merr;
         if (!lm.list_models(models, merr)) {
-            error("LM Studio server not reachable: " + merr);
+            error("server not reachable: " + merr);
             ok = false;
         } else {
-            note("✓ LM Studio server reachable");
+            note(std::string("✓ server reachable: ") + lm.server_name());
         }
         if (cfg.model.empty()) {
             error("No model loaded");

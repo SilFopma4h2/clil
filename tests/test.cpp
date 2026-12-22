@@ -236,6 +236,7 @@ static void test_util() {
     CHECK(parse_endpoint("http://10.0.0.5:5555/v1", ep, err) && ep.host == "10.0.0.5" && ep.port == "5555");
     CHECK(parse_endpoint("[::1]:1235", ep, err) && ep.host == "::1" && ep.port == "1235");
     CHECK(parse_endpoint("studio.local", ep, err) && ep.host == "studio.local" && ep.port == "1235");
+    CHECK(!ep.anthropic && parse_endpoint("anthropic://localhost:8080", ep, err) && ep.anthropic && ep.port == "8080");
     CHECK(!parse_endpoint("https://x:1", ep, err));
     CHECK(!parse_endpoint("host:abc", ep, err));
 }
@@ -336,6 +337,106 @@ static void test_models() {
     o.requests();
     CHECK(app.lm.api == 0 && app.models.size() == 1);
     if (!app.models.empty()) CHECK(app.models[0].tools && app.models[0].loaded[0].second == 8192);
+}
+
+static std::vector<std::string> answer_sse(const std::string& text);
+
+static void test_ollama() {
+    const char* tags = R"({"models":[{"name":"qwen3:8b","size":5200000000,"details":{"parameter_size":"8.2B","quantization_level":"Q4_K_M"}},
+                                     {"name":"nomic-embed-text:latest","size":1,"details":{}}]})";
+    auto none = json_response(404, "404 page not found"), list = json_response(200, tags);
+    auto idle = json_response(200, R"({"models":[]})");
+    auto busy = json_response(200, R"({"models":[{"name":"qwen3:8b","context_length":16384}]})");
+    auto ok = json_response(200, R"({"done":true})");
+    // detected after two 404s; the first message loads the model, and /api/ps then tells its context length
+    Server s = serve({none, none, list, idle, list, idle, list, idle, ok, list, busy, answer_sse("hi"), ok});
+    App app;
+    app.lm.ep = s.ep;
+    std::string err;
+    CHECK(app.refresh_models(err));
+    CHECK(app.lm.api == 3 && app.models.size() == 2);
+    app.pick_default_model();  // the only chat model
+    CHECK_EQ(app.cfg.model, std::string("qwen3:8b"));
+    app.reset_conversation();
+    CHECK(app.run_turn("hello") == 0);
+    CHECK(app.ctx_len == 16384);
+    CHECK(app.lm.unload("qwen3:8b", err) == 1);
+    Json res;
+    CHECK(app.lm.download("x", res, err) == -1);  // no request
+    std::string req = s.requests();
+    CHECK(req.find(R"({"model":"qwen3:8b","echo_load_config":true})") != std::string::npos);
+    CHECK(req.find("POST /v1/chat/completions") != std::string::npos);
+    CHECK(req.find(R"("keep_alive":0)") != std::string::npos);
+}
+
+static void test_openai() {
+    auto none = json_response(404, "{}");
+    Server s = serve({none, none, none, json_response(200, R"({"data":[{"id":"m","max_model_len":32768}]})")});
+    App app;
+    app.lm.ep = s.ep;
+    app.lm.ep.token = "key";
+    std::string err;
+    CHECK(app.refresh_models(err) && app.lm.api == 2);
+    app.pick_default_model();
+    CHECK(app.cfg.model == "m" && app.ctx_len == 32768);
+    CHECK(s.requests().find("Authorization: Bearer key") != std::string::npos);
+}
+
+static void test_anthropic() {
+    auto sse = [](const std::vector<std::string>& ev) { return sse_response(ev, 9, 7); };
+    std::string args = Json(R"({"command":"echo a-)" "$((40+2))" R"("})").dump();
+    Server s = serve({
+        json_response(200, R"({"data":[{"type":"model","id":"claude-x","max_input_tokens":200000}]})"),
+        sse({R"({"type":"message_start","message":{"usage":{"input_tokens":10,"cache_read_input_tokens":90,"output_tokens":1}}})",
+             R"({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}})",
+             R"({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hmm"}})",
+             R"({"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Let me look."}})",
+             R"({"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"t1","name":"bash","input":{}}})",
+             R"({"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":)" + args + "}}",
+             R"({"type":"content_block_start","index":3,"content_block":{"type":"tool_use","id":"t2","name":"bash","input":{}}})",
+             R"({"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":)" + args + "}}",
+             R"({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":20}})",
+             R"({"type":"message_stop"})"}),
+        sse({R"({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"done"}})",
+             R"({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}})"}),
+        sse({R"({"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":2}})"}),
+        sse({R"({"type":"message_delta","delta":{"stop_reason":"refusal"},"usage":{"output_tokens":2}})"}),
+        sse({R"({"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}})"}),
+    });
+    App app;
+    app.lm.ep = s.ep;
+    app.lm.ep.token = "key";
+    app.lm.ep.anthropic = true;
+    app.cfg.yes = true;
+    std::string err;
+    CHECK(app.refresh_models(err));
+    app.pick_default_model();
+    CHECK(app.cfg.model == "claude-x" && app.ctx_len == 200000);
+    app.reset_conversation();
+    CHECK(app.run_turn("go") == 0);
+    CHECK_EQ(app.msgs.back()["content"].str(), std::string("done"));
+    CHECK(app.stats.prompt == 100 && app.stats.completion == 22);
+    CHECK_EQ(app.lm.chat("{}", ChatEvents{}).finish, std::string("length"));
+    CHECK(!app.lm.chat("{}", ChatEvents{}).error.empty());
+    CHECK_EQ(app.lm.chat("{}", ChatEvents{}).error, std::string("Overloaded"));
+
+    std::string req = s.requests();
+    CHECK(req.find("x-api-key: key\r\n") != std::string::npos && req.find("Authorization") == std::string::npos);
+    CHECK(req.find("anthropic-version: ") != std::string::npos && req.find("/v1/chat") == std::string::npos);
+    // the second request: system on top, both results together in one user message
+    size_t p = req.find("POST /v1/messages");
+    p = req.find("\r\n\r\n", req.find("POST /v1/messages", p + 1));
+    Json b;
+    CHECK(p != std::string::npos && Json::parse(req.substr(p + 4, req.find("\n----\n", p) - p - 4), b));
+    CHECK(b["system"].is_str() && b["max_tokens"].integer() == 32000 && b["stream_options"].is_null());
+    CHECK(b["tools"][0]["input_schema"].is_obj() && b["tools"][0]["name"].is_str());
+    const Json& m = b["messages"];
+    CHECK(m.size() == 3);
+    CHECK_EQ(m[0].dump(), std::string(R"({"role":"user","content":[{"type":"text","text":"go"}]})"));
+    CHECK(m[1]["content"].size() == 3 && m[1]["content"][1]["input"]["command"].is_str());
+    CHECK(m[2]["role"].str() == "user" && m[2]["content"].size() == 2);
+    CHECK_EQ(m[2]["content"][1]["tool_use_id"].str(), std::string("t2"));
+    CHECK(m[2]["content"][0]["content"].str().find("a-42") != std::string::npos);
 }
 
 static void test_tools(const std::string& dir) {
@@ -955,6 +1056,9 @@ int main(int argc, char** argv) {
     test_util();
     test_stream_chat();
     test_models();
+    test_ollama();
+    test_openai();
+    test_anthropic();
     test_tools(dir);
     test_undo(dir);
     test_reply_helpers();

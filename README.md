@@ -13,7 +13,7 @@ the way of the model that needs your laptop's RAM and GPU.
 
 ```
 ▀█▄        ██ ▀▀ ██
-  ██  ▄█▀▀ ██ ██ ██   clil 0.3.0 · LM Studio 127.0.0.1:1234
+  ██  ▄█▀▀ ██ ██ ██   clil 0.3.5 · LM Studio 127.0.0.1:1234
 ▄█▀   ▀█▄▄ ██ ██ ██   qwen/qwen3-coder-30b (ctx 32k) · tools · /help
 
 › add a --verbose flag to main.cpp and make sure it still builds
@@ -33,7 +33,7 @@ Added `--verbose` (sets `verbose`), build passes.
 ## Why it is light
 
 **On your Mac**
-- One binary under 200 KB. It uses about 10 MB of RAM and no CPU while it waits.
+- One binary of about 210 KB. It uses about 10 MB of RAM and no CPU while it waits.
 - It talks plain HTTP to LM Studio over raw sockets and streams tokens straight
   to the terminal.
 - No runtime and no interpreter. The only background process is an MCP host, and only
@@ -229,8 +229,8 @@ quit.
     --no-color       no colours (NO_COLOR is honoured too)
 ```
 
-`LM_API_TOKEN` is sent as a bearer token if you have enabled authentication
-in LM Studio.
+`LM_API_TOKEN` is sent as a bearer token (`x-api-key` for `anthropic://`) if the server
+requires authentication.
 
 ## LM Studio compatibility
 
@@ -241,6 +241,24 @@ in LM Studio.
   `/models/load`, `/models/unload`, `/models/download`) from LM Studio 0.4.
   On older versions clil falls back to `/api/v0/models` for listing and to the
   `lms` CLI for loading and unloading.
+
+## Other servers
+
+```sh
+clil -H 127.0.0.1:11434 -m qwen3               # Ollama
+clil -H 127.0.0.1:8000                         # OpenAI-compatible: vLLM, llama.cpp, …
+clil -H anthropic://127.0.0.1:8080 -m NAME     # Anthropic Messages API (/v1/messages)
+```
+
+- **Ollama** is detected. `/models`, `/ps`, `/load` and `/unload` work; download with
+  `!ollama pull NAME`. Ollama itself sets the context length: start it with
+  `OLLAMA_CONTEXT_LENGTH=16384` or so, because its default can be small for an agent.
+- **OpenAI-compatible** servers are detected too. If the server does not report its
+  context length, pass it with `-c` so clil knows when to trim.
+- **Anthropic** needs the `anthropic://` prefix. The model's thinking is shown but not
+  sent back.
+- Plain HTTP only: clil has no TLS, so `https://api.openai.com` and
+  `https://api.anthropic.com` need a local proxy in between.
 
 ## Development
 
