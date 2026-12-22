@@ -4,10 +4,11 @@
     <img src="assets/logo-light.svg" alt="clil" width="260">
   </picture>
 </p>
-<p align="center"><b>C</b>ommand <b>L</b>ine, <b>I</b>ntelligence <b>L</b>ocal<br>A tiny terminal coding agent for LM Studio</p>
+<p align="center"><b>C</b>ommand <b>L</b>ine, <b>I</b>ntelligence <b>L</b>ocal<br>A tiny terminal coding agent for LM Studio, Ollama and other local servers</p>
 
 `clil` (Command Line, Intelligence Local) is a coding agent for your terminal that runs entirely on local models
-served by [LM Studio](https://lmstudio.ai). It is written in plain C++17 with
+served by [LM Studio](https://lmstudio.ai), [Ollama](https://ollama.com) or another OpenAI- or
+Anthropic-compatible server ([how](#other-servers)). It is written in plain C++17 with
 no dependencies (no libcurl, no JSON library, no readline), so it stays out of
 the way of the model that needs your laptop's RAM and GPU.
 
@@ -34,7 +35,7 @@ Added `--verbose` (sets `verbose`), build passes.
 
 **On your Mac**
 - One binary of about 210 KB. It uses about 10 MB of RAM and no CPU while it waits.
-- It talks plain HTTP to LM Studio over raw sockets and streams tokens straight
+- It talks plain HTTP to the server over raw sockets and streams tokens straight
   to the terminal.
 - No runtime and no interpreter. The only background process is an MCP host, and only
   while a shared MCP server is in use (see below).
@@ -52,6 +53,11 @@ Added `--verbose` (sets `verbose`), build passes.
 - Reasoning that arrives as `reasoning_content` is sent back with the history, so
   the prompt cache still matches; it is dropped from old messages when the context
   fills up. `<think>…</think>` inside the answer text is shown but not sent back.
+
+## Download
+
+Ready-made binaries for macOS (Apple Silicon) and Linux (amd64 and arm64, glibc 2.38 or newer) are on the
+[releases page](https://github.com/SilFopma4h2/clil/releases/latest). Or build it yourself:
 
 ## Install (macOS)
 
@@ -75,11 +81,11 @@ sudo make install                    # → /usr/local/bin/clil   (PREFIX=… to 
 
 - Use `make CXX=clang++ CC=clang` to build with clang instead of gcc.
 - `make universal` is macOS only. For another CPU, build on that machine.
-- The Linux build has not been run by the author yet; CI builds it on Ubuntu.
+- Built and unit-tested on Ubuntu 24.04 (amd64) and Debian 13 on a Raspberry Pi (arm64).
 
 ## Start
 
-1. Start the LM Studio server. In the app, open **Developer** and turn on
+1. Start the LM Studio server (for Ollama and others, see [Other servers](#other-servers)). In the app, open **Developer** and turn on
    **Start server**, or run `lms server start`. You can also do this from clil
    with `/server start`.
 2. Run `clil`. It picks the model that is already loaded. If none is loaded,
@@ -272,7 +278,7 @@ The code is in `src/`:
 |---|---|
 | `json` | JSON value, parser and serializer |
 | `http` | socket HTTP/1.1 client with chunked decoding |
-| `lmstudio` | REST and streaming chat client |
+| `lmstudio` | REST and streaming chat client (LM Studio, Ollama, OpenAI, Anthropic) |
 | `tools` | the tools |
 | `ide` | SF-IDE bridge: read / edit files through the editor |
 | `agent` | the turn loop, context budget and streaming printer |
