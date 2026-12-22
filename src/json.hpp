@@ -54,7 +54,7 @@ public:
     long long integer(long long def = 0) const { return t_ == Num ? (long long)n_ : def; }
     bool boolean(bool def = false) const { return t_ == Bool ? b_ : def; }
 
-    Json& set(const std::string& key, Json v);  // insert or replace; returns *this
+    Json& set(const char* key, Json v);         // insert or replace; returns *this
     Json& push(Json v);                         // append to array; returns *this
     Json* find(const char* key);
     bool erase(const char* key);

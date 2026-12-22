@@ -1,12 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="clil">
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none" stroke-width="52" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="clil">
   <title>clil</title>
+  <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="134" x2="0" y2="378">
+    <stop stop-color="#FFB02E"/>
+    <stop offset=".5" stop-color="#FF7A2E"/>
+    <stop offset="1" stop-color="#FF4D5E"/>
+  </linearGradient>
   <rect width="512" height="512" rx="114" fill="#121214"/>
-  <g transform="translate(136 160) scale(48)" shape-rendering="crispEdges">
-    <g fill="#FF7A2E">
-      <rect x="0" y="0" width="1" height="1"/>
-      <rect x="1" y="1" width="1" height="2"/>
-      <rect x="0" y="3" width="1" height="1"/>
-    </g>
-    <rect x="3" y="3" width="2" height="1" fill="#F2F2F0"/>
-  </g>
+  <path d="M146 134 268 256 146 378" stroke="url(#g)"/>
+  <path d="M366 244v134" stroke="#F2F2F0"/>
+  <circle cx="366" cy="144" r="36" fill="#FFB02E"/>
 </svg>

@@ -66,33 +66,37 @@ static std::string read_all(int fd) {
     return out;
 }
 
-// The logo, drawn with half blocks on two terminal rows (same grid as assets/logo-*.svg).
-static const char* kLogo[2][2] = {{"▀▄", "  ▄▄▄ █ ▀ █"}, {"▄▀", "  █▄▄ █ █ █"}};
+// The logo in half blocks, 22 columns with the gap (same shapes and colours as assets/logo-*.svg).
+static const char* const kLogo =
+    "\n\x1b[38;5;214m▀█▄\x1b[0m        ██ \x1b[38;5;214m▀▀\x1b[0m ██\n"
+    "\x1b[38;5;208m  ██\x1b[0m  ▄█▀▀ ██ ██ ██   %s\n"
+    "\x1b[38;5;203m▄█▀\x1b[0m   ▀█▄▄ ██ ██ ██   %s\n\n";
 
 static void banner(App& app, bool reachable, const std::string& err) {
-    std::string line1 = fmt("%sclil%s%s %s", ce(ansi::bold), ce(ansi::reset), ce(ansi::gray), CLIL_VERSION);
-    std::string line2;
+    std::string line1 = "\x1b[1mclil\x1b[0m\x1b[90m " CLIL_VERSION, line2 = ansi::gray;
     if (!reachable) {
-        line1 += std::string(ce(ansi::reset)) + " · " + ce(ansi::yellow) + "LM Studio not reachable" + ce(ansi::reset);
-        line2 = std::string(ce(ansi::gray)) + err + ce(ansi::reset);
+        line1 += "\x1b[0m · \x1b[33mLM Studio not reachable";
+        line2 += err;
     } else {
-        line1 += " · LM Studio " + app.lm.ep.str() + ce(ansi::reset);
+        line1 += " · LM Studio " + app.lm.ep.str();
         if (app.cfg.model.empty())
-            line2 = std::string(ce(ansi::yellow)) + "no model loaded" + ce(ansi::reset);
+            line2 = "\x1b[33mno model loaded\x1b[90m";
         else {
-            line2 = std::string(ce(ansi::cyan)) + app.cfg.model + ce(ansi::reset);
-            if (app.ctx_len) line2 += std::string(ce(ansi::gray)) + " (ctx " + human_ctx(app.ctx_len) + ")";
+            line2 = ansi::cyan + app.cfg.model + ansi::gray;
+            if (app.ctx_len) line2 += " (ctx " + human_ctx(app.ctx_len) + ")";
         }
-        line2 += std::string(ce(ansi::gray)) + (app.cfg.tools ? " · tools" : " · chat only") +
-                 (app.cfg.yes ? " · auto-approve" : "") + " · /help" + ce(ansi::reset);
+        line2 += std::string(app.cfg.tools ? " · tools" : " · chat only") + (app.cfg.yes ? " · auto-approve" : "") +
+                 " · /help";
     }
-    const char* accent = g_color_err ? "\x1b[38;5;208m" : "";
-    if (term_cols() >= 60) {
-        fprintf(stderr, "\n%s%s%s%s   %s\n", accent, kLogo[0][0], ce(ansi::reset), kLogo[0][1], line1.c_str());
-        fprintf(stderr, "%s%s%s%s   %s\n\n", accent, kLogo[1][0], ce(ansi::reset), kLogo[1][1], line2.c_str());
-    } else {
-        fprintf(stderr, "%s\n%s\n", line1.c_str(), line2.c_str());
-    }
+    line1 += ansi::reset;
+    line2 += ansi::reset;
+    // Info goes beside the logo when it fits, else below it; no logo in a sliver of a window.
+    int cols = term_cols();
+    bool beside = cols >= 22 + (int)std::max(display_width(line1), display_width(line2));
+    std::string out;
+    if (cols >= 22) out = fmt(kLogo, beside ? line1.c_str() : "", beside ? line2.c_str() : "");
+    if (!beside) out += line1 + "\n" + line2 + "\n";
+    fputs((g_color_err ? out : clean_terminal_output(out)).c_str(), stderr);
     if (!reachable)
         note("start the server in LM Studio (Developer tab) or with /server start, then /models");
     else if (app.cfg.model.empty())

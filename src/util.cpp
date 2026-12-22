@@ -380,8 +380,9 @@ std::string clean_terminal_output(const std::string& s) {
         size_t end = nl;
         while (end > a && noesc[end - 1] == '\r')
             --end;
-        size_t cr = noesc.rfind('\r', end ? end - 1 : 0);
-        size_t start = (cr != std::string::npos && cr >= a && cr < end) ? cr + 1 : a;
+        size_t start = end;
+        while (start > a && noesc[start - 1] != '\r')
+            --start;
         out.append(noesc, start, end - start);
         if (last) break;
         out += '\n';

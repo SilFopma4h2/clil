@@ -549,11 +549,14 @@ static void test_context_budget() {
     app.cfg.model = "m";
     app.ctx_len = 8000;
     fill_history(app, 6, 2000);
+    app.msgs[2].set("reasoning_content", "old thought");
+    app.msgs.back().set("reasoning_content", "new thought");
     long long before = app.estimate_tokens();
     CHECK(app.run_turn("next") == 0);
     std::string req = s.requests();
     CHECK(app.estimate_tokens() < before);
     CHECK(req.find("trimmed to save context") != std::string::npos);
+    CHECK(req.find("old thought") == std::string::npos && req.find("new thought") != std::string::npos);
     CHECK(req.find("Summarize our conversation") == std::string::npos);
     CHECK_EQ(app.msgs.back()["content"].str(), std::string("ok"));
     size_t intact = 0;
@@ -640,6 +643,28 @@ static void test_fail_stop(const std::string& dir) {
     CHECK(app.run_turn("fix it") == 0);
     CHECK(app.msgs.back()["role"].str() == "tool");
     CHECK(request_count(s.requests()) == 3);
+}
+
+// Reasoning goes back with the history: the prompt cache needs it.
+static void test_reasoning_history(const std::string& dir) {
+    auto think_read = [&](const char* thought) {
+        return sse_response(
+            {std::string(R"({"choices":[{"index":0,"delta":{"reasoning_content":")") + thought + R"("}}]})",
+             R"({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"read","arguments":"{\"path\":\")" +
+                 dir + R"(\"}"}}]}}]})"},
+            64, 4096);
+    };
+    Server s = serve({think_read("first thought"), think_read("second thought"), answer_sse("done")});
+    App app;
+    app.lm.ep = s.ep;
+    app.lm.api = 2;
+    app.cfg.model = "m";
+    app.reset_conversation();
+    CHECK(app.run_turn("look") == 0);
+    std::string req = s.requests();
+    CHECK(request_count(req) == 3);
+    size_t second = req.find("\n----\n"), at = req.find("\"reasoning_content\":\"first thought\"");
+    CHECK(at != std::string::npos && at > second && at < req.find("\n----\n", second + 1));
 }
 
 // --check: a failing check after the model is done goes back to it; a passing one ends the turn.
@@ -823,6 +848,7 @@ int main(int argc, char** argv) {
     test_save_resume(dir);
     test_context_budget();
     test_fail_stop(dir);
+    test_reasoning_history(dir);
     test_check(dir);
     test_cd(dir);
     test_skills(dir);

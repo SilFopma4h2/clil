@@ -442,7 +442,7 @@ void cache_put(const Server& s, const Json& tools) {
     std::string text, err;
     Json j;
     if (!read_file(cache_path(), text, err) || !Json::parse(text, j) || !j.is_obj()) j = Json::object();
-    j.set(s.name, Json::object().set("sig", s.sig).set("tools", tools));
+    j.set(s.name.c_str(), Json::object().set("sig", s.sig).set("tools", tools));
     std::string tmp = cache_path() + "." + std::to_string(getpid());
     if (write_file(tmp, j.dump(), err)) rename(tmp.c_str(), cache_path().c_str());
 }
