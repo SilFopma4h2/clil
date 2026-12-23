@@ -283,6 +283,35 @@ clil -H anthropic://127.0.0.1:8080 -m NAME     # Anthropic Messages API (/v1/mes
 - Plain HTTP only: clil has no TLS, so `https://api.openai.com` and
   `https://api.anthropic.com` need a local proxy in between.
 
+## Benchmarks
+
+Ten small tasks against a real model, each in a fresh directory with `-y`. A script checks the
+result afterwards; the model does not see that check. Three runs on a MacBook with an Apple M5 and
+32 GB, with Ornith 1.5 35B A3B (MLX, 4-bit, 128k context) in LM Studio, December 2026:
+
+| task | | passed | time (median) | tool calls (median) |
+|---|---|---|---|---|
+| `create` | write a one-line file | 3/3 | 4 s | 2 |
+| `rename` | rename a C function everywhere | 3/3 | 17 s | 5 |
+| `insert` | add a C function after another one | 3/3 | 14 s | 5 |
+| `fix` | fix a wrong comparison | 3/3 | 15 s | 3 |
+| `find` | find where a constant is defined | 3/3 | 5 s | 2 |
+| `roman` | Roman numerals in Python, with range check | 3/3 | 22 s | 2 |
+| `lru` | write an LRU cache that passes a given test | 3/3 | 21 s | 4 |
+| `wc` | count lines, words and bytes in C | 2/3 | 19 s | 3 |
+| `list` | find the bugs in a C linked list | 3/3 | 169 s | 11 |
+| `option` | add an option with validation to a C program | 3/3 | 79 s | 6 |
+
+Together 29 of 30, in 396 to 473 seconds per run. The one miss was the model's: its `wc` counted a
+line in empty input. One extra run with `--sandbox` passed 10 of 10 in 315 seconds.
+
+Times vary a lot between runs (`list` took 168 to 315 seconds), mostly with how long the model
+thinks, and three runs are few: read this as an indication, not as a ranking. Run it with your own model:
+
+```sh
+tests/bench/run.sh -m MODEL     # needs cc and python3; clil options are passed on, e.g. --sandbox
+```
+
 ## Development
 
 ```sh
