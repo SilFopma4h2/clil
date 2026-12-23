@@ -61,6 +61,7 @@ std::string App::system_prompt() const {
             "- Put independent tool calls in one reply. After a successful write/edit/insert, do not read the file "
             "back just to check it.\n"
             "- Be brief. When done, say in 1-3 lines what you did and be clear about what you did.";
+        if (g_sandbox) s += "\n- Files can be changed only in the working directory and temp directories.";
         if (ide_attached())
             s += "\n- You run inside the SF-IDE editor: write/edit show up live in the user's open tabs and read "
                  "returns the editor's current text, unsaved edits included. A message may end with [SF-IDE: ...] "
@@ -468,8 +469,15 @@ std::string new_call_id() {
 // ------------------------------------------------------------- tools
 
 int App::approve(const std::string& tool, const Json& args, std::string& feedback) {
-    std::string key = tool_always_key(tool, args);
-    if (cfg.yes || (!key.empty() && always_allow.count(key))) return 1;
+    bool net = cfg.yes && tool == "bash" && bash_destructive(args[args["command"].is_str() ? "command" : "cmd"].str());
+    std::string key = net ? "" : tool_always_key(tool, args);
+    if ((cfg.yes && !net) || (!key.empty() && always_allow.count(key))) return 1;
+    if (tty_fd < 0 && net) {
+        feedback = "Not allowed: this command is destructive and needs a person's approval, but this session has no "
+                   "terminal to ask. Do it another way, or leave it to the user and say so.";
+        warn("  destructive command refused: no terminal to ask for approval");
+        return 0;
+    }
     if (tty_fd < 0) {
         feedback = "Not allowed: this session has no terminal to ask for permission (run clil with --yes).";
         warn("  not allowed without a terminal (use --yes)");

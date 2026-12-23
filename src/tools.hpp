@@ -20,6 +20,7 @@ bool tool_known(const std::string& name);
 // Key under which "always" is remembered for a call; "" = never remember (destructive command,
 // shell chaining, a command that runs other commands, or a write outside the working directory).
 std::string tool_always_key(const std::string& name, const Json& args);
+bool bash_destructive(const std::string& cmd);  // still needs approval with --yes
 bool path_outside_cwd(const std::string& path);
 
 // One-line description of a call, e.g. "bash  ls -la"; plus a preview of a pending change.
@@ -43,4 +44,5 @@ ToolOutput run_insert(const std::string& path, long line, const std::string& tex
 ToolOutput run_read(const std::string& path, long offset, long limit, size_t cap);
 ToolOutput run_search(const std::string& pattern, const std::string& path, const std::string& glob, bool icase,
                       size_t cap);
+extern bool g_sandbox;  // --sandbox: bash, write, edit and insert change files only in the working directory and temp directories
 ToolOutput run_bash(const std::string& cmd, size_t cap, int timeout_s);

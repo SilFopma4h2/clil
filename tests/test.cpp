@@ -12,6 +12,7 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <pwd.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -184,7 +185,7 @@ static void test_always_key() {
     CHECK_EQ(bash("./build/clil-test"), std::string("bash:./build/clil-test"));
     for (const char* c : {"git", "git -C . push", "git -c a=b status", "/usr/bin/git push", "git reset --hard",
                           "git clean -fd", "find . -delete", "env rm x", "xargs rm", "sh -c 'rm x'", "/bin/rm x", "\\rm x",
-                          "RM x", "/bin/r? x", "FOO=1 rm x", "{rm,x}", "! rm x", ". ./x", "python3.12 -c 1", "mkfs.ext4 x",
+                          "RM x", "/bin/r? x", "FOO=1 rm x", "{rm,x}", "! rm x", ". ./x", "python3.12 -c 1", "mkfs.ext4 x", "shred x",
                           "sed -i s/a/b/ x", "\"a\x1b[2J\"", ""})
         CHECK_EQ(bash(c), std::string(""));
     CHECK(!path_outside_cwd("src/a.c"));
@@ -198,6 +199,22 @@ static void test_always_key() {
     w = Json::object();
     w.set("file_path", "~/.zshrc");
     CHECK_EQ(tool_always_key("write", w), std::string(""));
+}
+
+static void test_bash_destructive() {
+    for (const char* c :
+         {"rm x", "cd x && rm y", "ls;rm y", "xargs rm", "find . -exec rm {} \\;", "/bin/rm x", "RM x", "r\\m x", "'rm' x",
+          "r\"\"m x", "r\\\nm x", "sh -c 'rm x'", "echo $(rm x)", "echo `rm x`", "(rm x)", "a\nrm x", "FOO=1 rm x", "rmdir x",
+          "dd if=a of=b", "mkfs /dev/x", "mkfs.ext4 /dev/x", "shred x", "sudo ls", "doas ls", "find . -name '*.o' -delete",
+          "find . \\( -name a -o -name b \\) -delete", "git push", "/usr/bin/git push", "git reset --hard", "git clean -fd",
+          "git restore .", "git -C dir push", "git -C 'my dir' push", "git -c a=b push", "git --no-pager push",
+          "git \\\n  push", "git -C $(git rev-parse --show-toplevel) push", "git status && git push"})
+        CHECK_EQ(std::string(bash_destructive(c) ? "" : c), std::string(""));  // prints the command that was missed
+    for (const char* c :
+         {"", "ls -la", "docker run --rm x", "ls farm", "cat rm.txt", "make clean", "npm run reset", "echo add", "mv a b",
+          "find . -name x", "rsync --delete a b", "git status", "git add clean", "git commit -m 'reset the push state'",
+          "git stash push", "git -C dir status && make clean", "git log; echo push", "git", "\\"})
+        CHECK_EQ(std::string(bash_destructive(c) ? c : ""), std::string(""));
 }
 
 static void test_skills(const std::string& dir) {
@@ -564,6 +581,56 @@ static void test_tools(const std::string& dir) {
     CHECK(o.text.size() < 2200 && o.text.find("100000") != std::string::npos);
 }
 
+static void test_sandbox(const std::string& dir) {
+    // Outside the temp directories, so in the real home; the odd name must not alter the macOS profile.
+    std::string base = std::string(getpwuid(getuid())->pw_dir) + "/.clil-sandbox-test-XXXXXX", old = cwd();
+    CHECK(mkdtemp(&base[0]) != nullptr);
+    std::string work = base + "/it's \"(a)\" b";
+    CHECK(make_dirs(work) && chdir(work.c_str()) == 0);
+    g_sandbox = true;
+    ToolOutput o = run_bash("true", 1000, 5);
+    if (o.text.find("no Landlock in this kernel") != std::string::npos ||
+        o.text.find("built without Landlock") != std::string::npos ||
+        o.text.find("sandbox_apply") != std::string::npos) {  // macOS: we already run inside a sandbox
+        fprintf(stderr, "NOTE: no sandbox on this system; testing only that commands are refused\n");
+        CHECK(o.error);
+        CHECK(run_bash("echo x > in.txt", 1000, 5).error && !is_file("in.txt"));
+    } else {
+        CHECK_EQ(run_bash("echo x > a && mkdir d && mv a d/in.txt && cat d/in.txt", 1000, 5).text, std::string("x\n[exit 0]"));
+        CHECK(!run_bash("echo x > '" + dir + "/sandbox.txt'", 1000, 5).error && is_file(dir + "/sandbox.txt"));
+        CHECK(run_bash("echo x > ../out.txt", 1000, 5).error && !is_file(base + "/out.txt"));
+        CHECK_EQ(run_bash("echo x > /dev/null; exit 3", 1000, 5).text, std::string("(no output) [exit 3]"));
+        std::string t = getenv("TMPDIR") ? getenv("TMPDIR") : "";
+        setenv("TMPDIR", (dir + "/missing").c_str(), 1);  // sandbox cannot be set up: nothing runs
+        CHECK(run_bash("echo x > refused.txt", 1000, 5).error && !is_file("refused.txt"));
+        t.empty() ? unsetenv("TMPDIR") : setenv("TMPDIR", t.c_str(), 1);
+    }
+    // write/edit/insert are checked by clil itself, on any system.
+    tool_new_turn();
+    auto change = [](const char* tool, const std::string& path) {
+        Json a = Json::object();
+        a.set("path", path), a.set("content", "new"), a.set("line", 0), a.set("old_string", "keep"), a.set("new_string", "new");
+        return !tool_run(tool, a, 1000, 5).error;
+    };
+    std::string err, kept;
+    CHECK(write_file(base + "/keep.txt", "keep\n", err));
+    CHECK(symlink("..", "up") == 0 && symlink("../dangling.txt", "gone") == 0);
+    CHECK(change("write", "new/dir/f.txt") && change("write", work + "/abs.txt") && change("write", dir + "/sandbox2.txt"));
+    CHECK(change("insert", "abs.txt"));
+    for (const char* tool : {"write", "edit", "insert"})
+        for (const std::string& p : {std::string("../keep.txt"), base + "/keep.txt", std::string("up/keep.txt")})
+            CHECK(!change(tool, p));
+    for (const char* p : {"gone", "../n.txt", "up/n.txt", "../n/n.txt", "missing/../../n.txt"})
+        CHECK(!change("write", p));
+    CHECK(read_file(base + "/keep.txt", kept, err) && kept == "keep\n");
+    CHECK(!is_file(base + "/dangling.txt") && !is_file(base + "/n.txt") && !is_dir(base + "/n"));
+    g_sandbox = false;
+    CHECK(change("write", "../keep.txt"));  // without the flag nothing changes
+    tool_undo(err);  // backups hold relative paths: drop them before leaving this directory
+    CHECK(chdir(old.c_str()) == 0);
+    run_attached({"rm", "-rf", base});
+}
+
 static void test_undo(const std::string& dir) {
     std::string f = dir + "/undo.txt", err, s;
     Json a = Json::object();
@@ -784,6 +851,27 @@ static void test_plan(const std::string& dir) {
     CHECK(s.requests().find("Error: not allowed in plan mode") != std::string::npos);
     CHECK(!is_file(dir + "/planned"));
     CHECK_EQ(app.msgs.back()["content"].str(), std::string("the plan"));
+}
+
+// Auto-approve without a terminal: a destructive command is refused, the rest runs.
+static void test_yes_destructive(const std::string& dir) {
+    make_dirs(dir + "/net");
+    Json bad = Json::object(), alias = Json::object(), good = Json::object();
+    bad.set("command", "rmdir " + dir + "/net");  // an empty directory of our own: harmless if the net fails
+    alias.set("cmd", "rmdir " + dir + "/net");
+    good.set("command", "touch " + dir + "/harmless");
+    Server s = serve({tool_sse("bash", bad), tool_sse("bash", alias), tool_sse("bash", good), answer_sse("ok")});
+    App app;
+    app.lm.ep = s.ep;
+    app.lm.api = 2;
+    app.cfg.model = "m";
+    app.cfg.yes = true;
+    app.reset_conversation();
+    CHECK(app.run_turn("go") == 0);
+    CHECK(is_dir(dir + "/net"));
+    CHECK(is_file(dir + "/harmless"));
+    std::string req = s.requests();
+    CHECK(req.find("this command is destructive") != std::string::npos && req.find("with --yes") == std::string::npos);
 }
 
 // Compaction in the middle of a turn: message positions shift, and nudges are not user turns.
@@ -1060,12 +1148,14 @@ int main(int argc, char** argv) {
     test_openai();
     test_anthropic();
     test_tools(dir);
+    test_sandbox(dir);
     test_undo(dir);
     test_reply_helpers();
     test_save_resume(dir);
     test_context_budget();
     test_fail_stop(dir);
     test_plan(dir);
+    test_yes_destructive(dir);
     test_compact_mid_turn(dir);
     test_approval_view(dir);
     test_reasoning_history(dir);
@@ -1073,6 +1163,7 @@ int main(int argc, char** argv) {
     test_cd(dir);
     test_skills(dir);
     test_always_key();
+    test_bash_destructive();
     test_state();
     test_mcp(dir);
     run_attached({"rm", "-rf", dir});

@@ -17,6 +17,12 @@
 #include <cstring>
 #include <map>
 
+#if defined(__linux__) && __has_include(<linux/landlock.h>)
+#include <linux/landlock.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#endif
+
 static const char* kSchemas = R"([
 {"type":"function","function":{"name":"bash","description":"Run a non-interactive sh command in the working directory; returns output and exit code.","parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}},
 {"type":"function","function":{"name":"read","description":"Read a text file, or list a directory.","parameters":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer","description":"first line, 1-based"},"limit":{"type":"integer","description":"max lines"}},"required":["path"]}}},
@@ -104,13 +110,41 @@ std::string tool_always_key(const std::string& n, const Json& a) {
     // Destructive, or able to run any other command.
     // shortcut: a denylist cannot be complete; switch to an allowlist if unknown wrappers become a problem.
     if (ends_with(name, "sh") || ends_with(name, "awk") ||
-        strstr("  rm rmdir dd mkfs chmod chown mv kill pkill killall sudo doas env find fd xargs parallel sed "
+        strstr("  rm rmdir dd mkfs shred chmod chown mv kill pkill killall sudo doas env find fd xargs parallel sed "
                "git push git reset git clean git checkout git restore git rm git config git rebase git bisect git submodule "
                "python perl ruby node deno bun php lua osascript nohup time timeout nice command builtin exec eval source "
                "watch script docker npx uv uvx ",
                (" " + name + " ").c_str()))
         return "";
     return "bash:" + key;
+}
+
+// shortcut: matches words to catch accidents, a script can still delete things; sandbox the shell if you need a boundary.
+bool bash_destructive(const std::string& cmd) {
+    std::string w;
+    bool find = false;
+    int git = 0;  // 1: the next word is the subcommand; 2: flags came first, look at every word (values may hold spaces)
+    for (size_t i = 0; i <= cmd.size(); ++i) {
+        char c = i < cmd.size() ? cmd[i] : '\n';
+        if (c == '\\' && cmd[i + 1] == '\n') ++i;  // line continuation
+        if (c == '\\' || c == '"' || c == '\'') continue;
+        if (!strchr(" \t\r\n;&|`$<>(){}", c)) {
+            w += c;
+            continue;
+        }
+        if (!w.empty()) {
+            w = lower(w.substr(w.rfind('/') + 1));  // lower: macOS finds RM too
+            std::string key = " " + w + " ";
+            if (strstr(" rm rmdir dd mkfs shred sudo doas ", key.c_str()) || starts_with(w, "mkfs.")) return true;
+            if (git && strstr(" push reset clean restore ", key.c_str())) return true;
+            if (find && w == "-delete") return true;
+            if (w == "find") find = true;
+            if (git < 2) git = w == "git" ? 1 : git && w[0] == '-' ? 2 : 0;
+            w.clear();
+        }
+        if (strchr("\n;&|", c)) git = 0;
+    }
+    return false;
 }
 
 // Models invent names for the path argument (filepath, file_name, ...): take any string key that looks like one.
@@ -674,8 +708,98 @@ ToolOutput run_search(const std::string& pattern, const std::string& path, const
 
 // ------------------------------------------------------------------ bash
 
+bool g_sandbox = false;
+
+static std::string real_path(const char* p) {
+    char* r = realpath(p, nullptr);
+    std::string s = r ? r : "";
+    free(r);
+    return s;
+}
+
+// write/edit run inside clil itself, so the same limits are checked here. Symlinks count for where they lead.
+static bool sandbox_allows(const std::string& path) {
+    std::string p = expand_home(path), real;
+    if (p[0] != '/') p = cwd() + "/" + p;
+    while ((real = real_path(p.c_str())).empty()) {  // climb to the deepest part that exists
+        struct stat st;
+        size_t slash = p.rfind('/');
+        std::string seg = p.substr(slash + 1);
+        if (lstat(p.c_str(), &st) == 0 || seg == "..") return false;  // dangling link, or .. below a missing directory
+        p.resize(slash ? slash : 1);
+    }
+    const char* t = getenv("TMPDIR");
+    for (const char* d : {".", t && *t ? t : "/tmp", "/tmp", "/var/tmp"}) {
+        std::string root = real_path(d);
+        if (!root.empty() && (real == root || root == "/" || starts_with(real, (root + "/").c_str()))) return true;
+    }
+    return false;
+}
+
+[[noreturn]] static void sandbox_fail(const char* why) {
+    dprintf(2, "clil: command not run, --sandbox failed: %s (%s)\n", why, strerror(errno));
+    _exit(126);
+}
+
+// Replaces the forked child with sh, confined to writing in `work`, `tmp` and the system temp directories.
+[[noreturn]] static void exec_sandboxed(const char* cmd, const std::string& work, const std::string& tmp) {
+#ifdef __APPLE__
+    // Paths go in as parameters: quotes or parentheses in a directory name cannot change the profile.
+    static const char* kProfile =
+        "(version 1)(allow default)(deny file-write*)(allow file-write*"
+        "(subpath (param \"WORK\"))(subpath (param \"TMP\"))(subpath \"/private/tmp\")(subpath \"/private/var/tmp\")"
+        "(subpath \"/dev/fd\")(literal \"/dev/null\")(literal \"/dev/zero\")(literal \"/dev/tty\")"
+        "(literal \"/dev/stdout\")(literal \"/dev/stderr\")(literal \"/dev/dtracehelper\"))";
+    execl("/usr/bin/sandbox-exec", "sandbox-exec", "-D", ("WORK=" + work).c_str(), "-D", ("TMP=" + tmp).c_str(), "-p",
+          kProfile, "/bin/sh", "-c", cmd, (char*)nullptr);
+    sandbox_fail("cannot start /usr/bin/sandbox-exec");
+#elif defined(LANDLOCK_CREATE_RULESET_VERSION) && defined(SYS_landlock_create_ruleset)
+    long abi = syscall(SYS_landlock_create_ruleset, nullptr, 0, LANDLOCK_CREATE_RULESET_VERSION);
+    if (abi < 1) sandbox_fail("no Landlock in this kernel");
+    landlock_ruleset_attr rules = {};
+    rules.handled_access_fs = LANDLOCK_ACCESS_FS_WRITE_FILE | LANDLOCK_ACCESS_FS_REMOVE_DIR |
+                              LANDLOCK_ACCESS_FS_REMOVE_FILE | LANDLOCK_ACCESS_FS_MAKE_CHAR |
+                              LANDLOCK_ACCESS_FS_MAKE_DIR | LANDLOCK_ACCESS_FS_MAKE_REG | LANDLOCK_ACCESS_FS_MAKE_SOCK |
+                              LANDLOCK_ACCESS_FS_MAKE_FIFO | LANDLOCK_ACCESS_FS_MAKE_BLOCK | LANDLOCK_ACCESS_FS_MAKE_SYM;
+    // By number: headers older than the running kernel lack the names.
+    const unsigned long long kRefer = 1ULL << 13, kTruncate = 1ULL << 14;
+    if (abi >= 2) rules.handled_access_fs |= kRefer;  // without it, moves between directories fail with EXDEV
+    if (abi >= 3) rules.handled_access_fs |= kTruncate;
+    int rs = (int)syscall(SYS_landlock_create_ruleset, &rules, sizeof rules, 0);
+    if (rs < 0) sandbox_fail("cannot create the Landlock rules");
+    for (const char* p : {work.c_str(), tmp.c_str(), "/tmp", "/var/tmp", "/dev/shm", "/dev/null", "/dev/zero", "/dev/tty"}) {
+        landlock_path_beneath_attr rule = {};
+        struct stat st;
+        rule.parent_fd = open(p, O_PATH | O_CLOEXEC);
+        if (rule.parent_fd < 0) continue;  // a missing rule only makes the sandbox tighter
+        rule.allowed_access = rules.handled_access_fs;
+        if (fstat(rule.parent_fd, &st) == 0 && !S_ISDIR(st.st_mode))  // other rights are invalid on a file
+            rule.allowed_access &= LANDLOCK_ACCESS_FS_WRITE_FILE | kTruncate;
+        if (syscall(SYS_landlock_add_rule, rs, LANDLOCK_RULE_PATH_BENEATH, &rule, 0) != 0)
+            sandbox_fail("cannot add a Landlock rule");
+        close(rule.parent_fd);
+    }
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 || syscall(SYS_landlock_restrict_self, rs, 0) != 0)
+        sandbox_fail("cannot apply the Landlock rules");
+    close(rs);
+    execl("/bin/sh", "sh", "-c", cmd, (char*)nullptr);
+    _exit(127);
+#else
+    (void)cmd, (void)work, (void)tmp;
+    errno = ENOSYS;
+    sandbox_fail("built without Landlock support");
+#endif
+}
+
 ToolOutput run_bash(const std::string& cmd, size_t cap, int timeout_s) {
     if (trim(cmd).empty()) return fail("missing 'command'");
+    std::string work, tmp;
+    if (g_sandbox) {
+        const char* t = getenv("TMPDIR");
+        work = real_path("."), tmp = real_path(t && *t ? t : "/tmp");
+        if (work.empty() || tmp.empty())
+            return fail("command not run, --sandbox failed: cannot resolve the working directory or $TMPDIR");
+    }
     int pfd[2];
     if (pipe(pfd) < 0) return fail(std::string("pipe: ") + strerror(errno));
     fflush(stdout);
@@ -696,6 +820,7 @@ ToolOutput run_bash(const std::string& cmd, size_t cap, int timeout_s) {
         setenv("GIT_PAGER", "cat", 1);
         setenv("GIT_TERMINAL_PROMPT", "0", 1);
         setenv("NO_COLOR", "1", 1);
+        if (g_sandbox) exec_sandboxed(cmd.c_str(), work, tmp);
         execl("/bin/sh", "sh", "-c", cmd.c_str(), (char*)nullptr);
         _exit(127);
     }
@@ -782,6 +907,8 @@ ToolOutput tool_run(const std::string& name, const Json& a, size_t cap, int time
     std::string path = arg_path(a);
     if (path.empty() && (name == "read" || name == "write" || name == "edit" || name == "insert"))
         return fail("missing 'path' (you sent: " + arg_keys(a) + "). Use the exact argument name 'path', e.g. {\"path\":\"src/main.cpp\"}");
+    if (g_sandbox && (name == "write" || name == "edit" || name == "insert") && !sandbox_allows(path))
+        return fail(path + ": --sandbox allows changes only in the working directory and temp directories");
     if (name == "read") return run_read(path, arg_long(a, "offset", 0), arg_long(a, "limit", 0), cap);
     if (name == "search") {
         bool ic = a["ignore_case"].boolean();
