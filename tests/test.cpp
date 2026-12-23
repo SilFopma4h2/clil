@@ -580,6 +580,63 @@ static void test_tools(const std::string& dir) {
     CHECK(now_secs() - t0 < 3 && o.text.find("started") != std::string::npos);
     o = run_bash("seq 1 100000", 2000, 10);
     CHECK(o.text.size() < 2200 && o.text.find("100000") != std::string::npos);
+
+    for (const char* c : {"kill -SEGV $$", "sh -c 'kill -SEGV $$'; exit $?"}) {  // the shell itself, or its child
+        o = run_bash(c, 1000, 5);
+        CHECK(o.text.find("[exit 139]") != std::string::npos && o.text.find("-fsanitize=address") != std::string::npos);
+        CHECK(starts_with(o.summary, "exit 139"));
+    }
+    CHECK(run_bash("echo AddressSanitizer; kill -ABRT $$", 1000, 5).text.find("-fsanitize") == std::string::npos);
+    CHECK(run_bash("kill -TERM $$", 1000, 5).text.find("crashed") == std::string::npos);
+    o = run_bash("PATH=/nonexistent; timeout 5 ls", 1000, 7);  // no timeout on any system
+    CHECK(o.text.find("[exit 127]") != std::string::npos && o.text.find("after 7s") != std::string::npos);
+    CHECK_EQ(run_bash("exit 127", 1000, 7).text, std::string("(no output) [exit 127]"));
+}
+
+// "private/tmp/x/a.txt" while in /private/tmp/x: the model dropped the leading slash.
+static void test_slashless_path(const std::string& dir) {
+    std::string old = cwd(), err, s, shown;
+    CHECK(make_dirs(dir + "/slash/work") && chdir((dir + "/slash/work").c_str()) == 0);
+    std::string root = cwd(), bare = root.substr(1), top = bare.substr(0, bare.find('/'));
+    Json a = Json::object();
+    auto run = [&](const char* tool, const std::string& path) {
+        a.set("path", path).set("content", "needle").set("pattern", "needle");
+        return tool_run(tool, a, 1000, 5);
+    };
+    tool_new_turn();
+    CHECK(!run("write", bare + "/sub/a.txt").error && is_file("sub/a.txt") && !is_dir(top));
+    CHECK_EQ(tool_path(a, shown), root + "/sub/a.txt");
+    CHECK_EQ(tool_always_key("write", a), std::string("write"));
+    CHECK(write_file("c.txt", "needle\n", err));
+    CHECK_EQ(run("read", bare + "/c.txt").text, std::string("1│needle\n"));
+    CHECK_EQ(run("read", bare).text, std::string("c.txt\nsub/\n"));
+    CHECK_EQ(run("search", bare + "/c.txt").summary, std::string("1 match in 1 file"));
+    CHECK(tool_undo(err).size() == 1 && !is_file("sub/a.txt"));
+
+    // Leaving the directory is still outside, for the prompt and for --sandbox.
+    a.set("path", bare + "/../../../../../etc/x");
+    CHECK_EQ(tool_always_key("write", a), std::string(""));
+    g_sandbox = true;
+    CHECK(run("write", bare + "/../../../../../etc/clil-test").refused);
+    CHECK(!run("write", bare + "/b.txt").error && is_file("b.txt"));
+    g_sandbox = false;
+
+    // A sibling that shares the name prefix is an ordinary relative path.
+    a.set("path", bare + "2/a.txt");
+    CHECK_EQ(tool_path(a, shown), root + "/" + bare + "2/a.txt");
+
+    // The relative directory really exists: it wins, also for a new file in it.
+    CHECK(write_file(bare + "/real.txt", "relative\n", err));
+    CHECK_EQ(run("read", bare + "/real.txt").text, std::string("1│relative\n"));
+    CHECK(!run("write", bare + "/new.txt").error && is_file(root + "/" + bare + "/new.txt") && !is_file("new.txt"));
+
+    CHECK(chdir("/") == 0);
+    a.set("path", "etc/x");
+    CHECK_EQ(tool_path(a, shown), std::string("/etc/x"));
+    CHECK(chdir("/usr") == 0);
+    a.set("path", "usr/x");
+    CHECK_EQ(tool_path(a, shown), std::string("/usr/usr/x"));
+    CHECK(chdir(old.c_str()) == 0);
 }
 
 static void test_edit_layout(const std::string& dir) {
@@ -980,6 +1037,40 @@ static void test_failed_change_names(const std::string& dir) {
     CHECK(s.requests().find("Your last change") == std::string::npos);
 }
 
+// Tools off: a reply that is only a typed tool call is sent back once; it is never run.
+static void test_typed_call_tools_off(const std::string& dir) {
+    std::string mark = dir + "/typed-call";
+    std::string xml = "<tool_call>\n<function=bash>\n<parameter=command>\ntouch " + mark +
+                      "\n</parameter>\n</function>\n</tool_call>";
+    std::string json = R"(<tool_call>{"name":"bash","arguments":{"command":"touch )" + mark + R"("}}</tool_call>)";
+    auto turn = [&](const std::vector<std::string>& replies, size_t want) {
+        std::vector<std::vector<std::string>> wire;
+        for (auto& r : replies)
+            wire.push_back(answer_sse(r));
+        Server s = serve(wire);
+        App app;
+        app.lm.ep = s.ep;
+        app.lm.api = 2;
+        app.cfg.model = "m";
+        app.cfg.yes = true;
+        app.cfg.tools = false;
+        app.reset_conversation();
+        CHECK(app.run_turn("go") == 0);
+        CHECK_EQ(app.msgs.back()["content"].str(), replies[want - 1]);
+        CHECK(!is_file(mark));
+        if (want < replies.size()) kill(s.pid, SIGKILL);  // still waiting for a request that must not come
+        std::string req = s.requests();
+        CHECK(request_count(req) == want);
+        CHECK((req.find("No tools are available") != std::string::npos) == (want == 2));
+    };
+    turn({xml, "42", "extra"}, 2);
+    turn({json + "\n" + xml, xml, "extra"}, 2);  // it repeats itself: no third request
+    turn({"Qwen writes:\n```\n" + xml + "\n```", "extra"}, 1);
+    turn({"```\n" + xml + "\n```", "extra"}, 1);
+    turn({xml + "\nThat is the format.", "extra"}, 1);
+    turn({"<tool_call> opens a call.", "extra"}, 1);
+}
+
 static void test_retry() {
     App app;
     app.reset_conversation();
@@ -1323,6 +1414,7 @@ int main(int argc, char** argv) {
     test_openai();
     test_anthropic();
     test_tools(dir);
+    test_slashless_path(dir);
     test_edit_layout(dir);
     test_search_tree(dir);
     test_sandbox(dir);
@@ -1335,6 +1427,7 @@ int main(int argc, char** argv) {
     test_yes_destructive(dir);
     test_sandbox_refusal();
     test_failed_change_names(dir);
+    test_typed_call_tools_off(dir);
     test_retry();
     test_reasoning_twice();
     test_interrupt_compaction();
