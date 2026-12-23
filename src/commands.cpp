@@ -280,7 +280,7 @@ static const CmdInfo kCmds[] = {
     {"/copy", "copy the last reply to the clipboard"},
     {"/echo <text>", "echo back input text"},
     {"/init", "write AGENTS.md (model) and a CLIL.md template for your own instructions"},
-    {"/yes", "toggle auto-approve (Shift-Tab: normal/plan/yolo)"},
+    {"/yes", "toggle auto-approve, destructive commands still ask (Shift-Tab: normal/plan/yolo)"},
     {"/plan", "toggle plan mode (read and search only)"},
     {"/think", "toggle showing the model's reasoning"},
     {"/undo", "restore the files the last write/edit calls changed"},
@@ -629,7 +629,8 @@ bool App::command(const std::string& line) {
         printf("server  %s\nmodel   %s%s\nslots   %d\ntools   %s\nmcp     %s\nclil's  %d other\ncwd     %s\n",
                lm.ep.str().c_str(), cfg.model.empty() ? "(none)" : cfg.model.c_str(),
                ctx_len ? (" · ctx ~" + human_tokens(estimate_tokens()) + " of " + human_ctx(ctx_len)).c_str() : "",
-               lm.slots > 0 ? lm.slots : lm.model_slots, cfg.tools ? "on" : "off", mcp.empty() ? "-" : mcp.c_str(),
+               lm.slots > 0 ? lm.slots : lm.model_slots, !cfg.tools ? "off" : g_sandbox ? "on · sandbox" : "on",
+               mcp.empty() ? "-" : mcp.c_str(),
                std::max(0, clil_peers(p, 32) - 1), cwd().c_str());
     } else if (cmd == "/stats") {
         printf("%lld replies · %s prompt + %s completion tokens · %s · %.0fs generating\n", stats.replies,
@@ -713,7 +714,7 @@ bool App::command(const std::string& line) {
         note(cfg.tools ? "tools on" : "tools off (plain chat)");
     } else if (cmd == "/yes" || cmd == "/yolo") {
         cfg.yes = !cfg.yes, cfg.plan = false;
-        note(cfg.yes ? "auto-approve on: bash/write/edit run without asking" : "auto-approve off");
+        note(cfg.yes ? "auto-approve on: only destructive commands (rm, sudo, git push, ...) still ask" : "auto-approve off");
     } else if (cmd == "/plan") {
         cfg.plan = !cfg.plan, cfg.yes = false;
         note(cfg.plan ? "plan mode on: read and search only" : "plan mode off");
@@ -754,10 +755,11 @@ bool App::command(const std::string& line) {
         note(fmt("resumed %s", plural(loaded.size(), "message").c_str()));
     } else if (cmd == "/retry") {
         size_t i = msgs.size();
-        while (i > 1 && msgs[i - 1]["role"].str() != "user")
+        while (i > 1 && (msgs[i - 1]["role"].str() != "user" || starts_with(msgs[i - 1]["content"].str(), kNudge)))
             --i;
         if (i <= 1) return note("nothing to retry"), true;
         std::string text = msgs[i - 1]["content"].str();
+        if (ends_with(text, kPlanNote)) text.resize(text.size() - strlen(kPlanNote));  // run_turn adds it if still on
         msgs.resize(i - 1);  // back to the prefix LM Studio has cached
         ctx_used = -1, ctx_used_msgs = 0;
         run_turn(text);

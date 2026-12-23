@@ -11,7 +11,9 @@
 #include "util.hpp"
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
+#include <pwd.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -184,7 +186,7 @@ static void test_always_key() {
     CHECK_EQ(bash("./build/clil-test"), std::string("bash:./build/clil-test"));
     for (const char* c : {"git", "git -C . push", "git -c a=b status", "/usr/bin/git push", "git reset --hard",
                           "git clean -fd", "find . -delete", "env rm x", "xargs rm", "sh -c 'rm x'", "/bin/rm x", "\\rm x",
-                          "RM x", "/bin/r? x", "FOO=1 rm x", "{rm,x}", "! rm x", ". ./x", "python3.12 -c 1", "mkfs.ext4 x",
+                          "RM x", "/bin/r? x", "FOO=1 rm x", "{rm,x}", "! rm x", ". ./x", "python3.12 -c 1", "mkfs.ext4 x", "shred x",
                           "sed -i s/a/b/ x", "\"a\x1b[2J\"", ""})
         CHECK_EQ(bash(c), std::string(""));
     CHECK(!path_outside_cwd("src/a.c"));
@@ -198,6 +200,22 @@ static void test_always_key() {
     w = Json::object();
     w.set("file_path", "~/.zshrc");
     CHECK_EQ(tool_always_key("write", w), std::string(""));
+}
+
+static void test_bash_destructive() {
+    for (const char* c :
+         {"rm x", "cd x && rm y", "ls;rm y", "xargs rm", "find . -exec rm {} \\;", "/bin/rm x", "RM x", "r\\m x", "'rm' x",
+          "r\"\"m x", "r\\\nm x", "sh -c 'rm x'", "echo $(rm x)", "echo `rm x`", "(rm x)", "a\nrm x", "FOO=1 rm x", "rmdir x",
+          "dd if=a of=b", "mkfs /dev/x", "mkfs.ext4 /dev/x", "shred x", "sudo ls", "doas ls", "find . -name '*.o' -delete",
+          "find . \\( -name a -o -name b \\) -delete", "git push", "/usr/bin/git push", "git reset --hard", "git clean -fd",
+          "git restore .", "git -C dir push", "git -C 'my dir' push", "git -c a=b push", "git --no-pager push",
+          "git \\\n  push", "git -C $(git rev-parse --show-toplevel) push", "git status && git push"})
+        CHECK_EQ(std::string(bash_destructive(c) ? "" : c), std::string(""));  // prints the command that was missed
+    for (const char* c :
+         {"", "ls -la", "docker run --rm x", "ls farm", "cat rm.txt", "make clean", "npm run reset", "echo add", "mv a b",
+          "find . -name x", "rsync --delete a b", "git status", "git add clean", "git commit -m 'reset the push state'",
+          "git stash push", "git -C dir status && make clean", "git log; echo push", "git", "\\"})
+        CHECK_EQ(std::string(bash_destructive(c) ? c : ""), std::string(""));
 }
 
 static void test_skills(const std::string& dir) {
@@ -564,6 +582,109 @@ static void test_tools(const std::string& dir) {
     CHECK(o.text.size() < 2200 && o.text.find("100000") != std::string::npos);
 }
 
+static void test_edit_layout(const std::string& dir) {
+    std::string f = dir + "/layout.py", err, s;
+    auto edit = [&](const char* file, const char* old_s, const char* new_s) {
+        write_file(f, file, err);
+        ToolOutput o = run_edit(f, old_s, new_s);
+        read_file(f, s, err);
+        return o.error ? "error: " + o.summary : s;
+    };
+    // The model left out the block's indentation: the result must still be valid Python.
+    CHECK_EQ(edit("def f(x):\n    if x:\n        return 1\n    return 0\n", "if x:\n    return 1\n", "if x:\n    x += 1\n\n    return x\n"),
+             std::string("def f(x):\n    if x:\n        x += 1\n\n        return x\n    return 0\n"));
+    // ... or only that of the first line (and the file has a trailing space, so the exact match fails)
+    CHECK_EQ(edit("    a \n    b\n", "a\n    b", "a\n    c"), std::string("    a\n    c\n"));
+    // New text that is already indented like the file stays as it is.
+    CHECK_EQ(edit("    a \n    b\n", "a\nb", "    a\n    c"), std::string("    a\n    c\n"));
+    // CRLF files stay CRLF.
+    CHECK_EQ(edit("a\r\nb\r\nc\r\n", "a\nb\n", "a\nx\ny\n"), std::string("a\r\nx\r\ny\r\nc\r\n"));
+    CHECK_EQ(edit("  a\r\n  b\r\nc\r\n", "a\nb", "a\nx"), std::string("  a\r\n  x\r\nc\r\n"));
+    CHECK_EQ(edit("a\nb\n", "b", "x\ny"), std::string("a\nx\ny\n"));
+    write_file(f, "a\r\nb\r\n", err);
+    CHECK(!run_insert(f, 1, "x\ny").error && read_file(f, s, err));
+    CHECK_EQ(s, std::string("a\r\nx\r\ny\r\nb\r\n"));
+}
+
+static void test_search_tree(const std::string& dir) {
+    std::string t = dir + "/tree", err, old = cwd();
+    for (const char* n : {"/top.cpp", "/src/a.cpp", "/src/net/b.cpp", "/src/net/b.h", "/lib/c.cpp"})
+        write_file(t + n, "needle\n", err);
+    CHECK(chdir(t.c_str()) == 0);
+    auto files = [](const char* glob) {
+        std::string s = run_search("", "", glob, false, 4000).text;
+        for (auto& c : s)
+            if (c == '\n') c = ' ';
+        return trim(s);
+    };
+    CHECK_EQ(files("**/*.cpp"), std::string("lib/c.cpp src/a.cpp src/net/b.cpp top.cpp"));
+    CHECK_EQ(files("src/**/*.cpp"), std::string("src/a.cpp src/net/b.cpp"));
+    CHECK_EQ(files("./src/*.h"), std::string("src/net/b.h"));
+    CHECK_EQ(files("*.h"), std::string("src/net/b.h"));
+    CHECK_EQ(files("[!t]*.cpp"), std::string("lib/c.cpp src/a.cpp src/net/b.cpp"));
+    // Links to directories are not followed: this one would list every file dozens of times.
+    CHECK(symlink("..", "src/up") == 0);
+    CHECK_EQ(files("top.cpp"), std::string("top.cpp"));
+    // Too big to search; sparse, so it takes no disk space.
+    int fd = open("model.bin", O_WRONLY | O_CREAT, 0600);
+    CHECK(fd >= 0 && ftruncate(fd, (off_t)3 << 30) == 0);
+    close(fd);
+    double t0 = now_secs();
+    CHECK(run_search("needle", "", "", false, 4000).summary == "5 matches in 5 files");
+    CHECK(now_secs() - t0 < 0.3);
+    CHECK(unlink("model.bin") == 0 && chdir(old.c_str()) == 0);
+}
+
+static void test_sandbox(const std::string& dir) {
+    // Outside the temp directories, so in the real home; the odd name must not alter the macOS profile.
+    std::string base = std::string(getpwuid(getuid())->pw_dir) + "/.clil-sandbox-test-XXXXXX", old = cwd();
+    CHECK(mkdtemp(&base[0]) != nullptr);
+    std::string work = base + "/it's \"(a)\" b";
+    CHECK(make_dirs(work) && chdir(work.c_str()) == 0);
+    g_sandbox = true;
+    ToolOutput o = run_bash("true", 1000, 5);
+    if (o.text.find("no Landlock in this kernel") != std::string::npos ||
+        o.text.find("built without Landlock") != std::string::npos ||
+        o.text.find("sandbox_apply") != std::string::npos) {  // macOS: we already run inside a sandbox
+        fprintf(stderr, "NOTE: no sandbox on this system; testing only that commands are refused\n");
+        CHECK(o.error);
+        CHECK(run_bash("echo x > in.txt", 1000, 5).error && !is_file("in.txt"));
+    } else {
+        CHECK_EQ(run_bash("echo x > a && mkdir d && mv a d/in.txt && cat d/in.txt", 1000, 5).text, std::string("x\n[exit 0]"));
+        CHECK(!run_bash("echo x > '" + dir + "/sandbox.txt'", 1000, 5).error && is_file(dir + "/sandbox.txt"));
+        CHECK(run_bash("echo x > ../out.txt", 1000, 5).error && !is_file(base + "/out.txt"));
+        CHECK_EQ(run_bash("echo x > /dev/null; exit 3", 1000, 5).text, std::string("(no output) [exit 3]"));
+        std::string t = getenv("TMPDIR") ? getenv("TMPDIR") : "";
+        setenv("TMPDIR", (dir + "/missing").c_str(), 1);  // sandbox cannot be set up: nothing runs
+        CHECK(run_bash("echo x > refused.txt", 1000, 5).error && !is_file("refused.txt"));
+        t.empty() ? unsetenv("TMPDIR") : setenv("TMPDIR", t.c_str(), 1);
+    }
+    // write/edit/insert are checked by clil itself, on any system.
+    tool_new_turn();
+    auto change = [](const char* tool, const std::string& path) {
+        Json a = Json::object();
+        a.set("path", path), a.set("content", "new"), a.set("line", 0), a.set("old_string", "keep"), a.set("new_string", "new");
+        return !tool_run(tool, a, 1000, 5).error;
+    };
+    std::string err, kept;
+    CHECK(write_file(base + "/keep.txt", "keep\n", err));
+    CHECK(symlink("..", "up") == 0 && symlink("../dangling.txt", "gone") == 0);
+    CHECK(change("write", "new/dir/f.txt") && change("write", work + "/abs.txt") && change("write", dir + "/sandbox2.txt"));
+    CHECK(change("insert", "abs.txt"));
+    for (const char* tool : {"write", "edit", "insert"})
+        for (const std::string& p : {std::string("../keep.txt"), base + "/keep.txt", std::string("up/keep.txt")})
+            CHECK(!change(tool, p));
+    for (const char* p : {"gone", "../n.txt", "up/n.txt", "../n/n.txt", "missing/../../n.txt"})
+        CHECK(!change("write", p));
+    CHECK(read_file(base + "/keep.txt", kept, err) && kept == "keep\n");
+    CHECK(!is_file(base + "/dangling.txt") && !is_file(base + "/n.txt") && !is_dir(base + "/n"));
+    g_sandbox = false;
+    CHECK(change("write", "../keep.txt"));  // without the flag nothing changes
+    tool_undo(err);  // or a later undo would bring this directory back
+    CHECK(chdir(old.c_str()) == 0);
+    run_attached({"rm", "-rf", base});
+}
+
 static void test_undo(const std::string& dir) {
     std::string f = dir + "/undo.txt", err, s;
     Json a = Json::object();
@@ -583,6 +704,21 @@ static void test_undo(const std::string& dir) {
     CHECK(!is_file(f));
     tool_undo(err);  // older groups from the tests above may still be there; f stays gone
     CHECK(!is_file(f) && err.empty());
+
+    // Relative paths, undone from another directory that has files with the same names.
+    std::string old = cwd(), other = dir + "/undo-other";
+    CHECK(make_dirs(other) && write_file(other + "/rel.txt", "other\n", err) && write_file(other + "/new.txt", "other\n", err));
+    CHECK(write_file(dir + "/rel.txt", "before\n", err) && chdir(dir.c_str()) == 0);
+    tool_new_turn();
+    a.set("path", "rel.txt");
+    CHECK(!tool_run("write", a, 1000, 5).error);
+    a.set("path", "new.txt");
+    CHECK(!tool_run("write", a, 1000, 5).error);
+    CHECK(chdir(other.c_str()) == 0);
+    CHECK_EQ(std::to_string(tool_undo(err).size()), std::string("2"));
+    CHECK(read_file(dir + "/rel.txt", s, err) && s == "before\n" && !is_file(dir + "/new.txt"));
+    CHECK(read_file("rel.txt", s, err) && s == "other\n" && is_file("new.txt"));
+    CHECK(chdir(old.c_str()) == 0);
 }
 
 static void test_reply_helpers() {
@@ -786,6 +922,127 @@ static void test_plan(const std::string& dir) {
     CHECK_EQ(app.msgs.back()["content"].str(), std::string("the plan"));
 }
 
+// Auto-approve without a terminal: a destructive command is refused, the rest runs.
+static void test_yes_destructive(const std::string& dir) {
+    make_dirs(dir + "/net");
+    Json bad = Json::object(), alias = Json::object(), good = Json::object();
+    bad.set("command", "rmdir " + dir + "/net");  // an empty directory of our own: harmless if the net fails
+    alias.set("cmd", "rmdir " + dir + "/net");
+    good.set("command", "touch " + dir + "/harmless");
+    Server s = serve({tool_sse("bash", bad), tool_sse("bash", alias), tool_sse("bash", good), answer_sse("ok")});
+    App app;
+    app.lm.ep = s.ep;
+    app.lm.api = 2;
+    app.cfg.model = "m";
+    app.cfg.yes = true;
+    app.reset_conversation();
+    CHECK(app.run_turn("go") == 0);
+    CHECK(is_dir(dir + "/net"));
+    CHECK(is_file(dir + "/harmless"));
+    std::string req = s.requests();
+    CHECK(req.find("this command is destructive") != std::string::npos && req.find("with --yes") == std::string::npos);
+}
+
+// A write refused by --sandbox ends the turn normally: the model is not told to try again.
+static void test_sandbox_refusal() {
+    Json w = Json::object();
+    w.set("path", "/clil-sandbox-test/x");  // not writable for a normal user either, if the check fails
+    w.set("content", "x");
+    Server s = serve({tool_sse("write", w), answer_sse("not possible")});
+    App app;
+    app.lm.ep = s.ep;
+    app.lm.api = 2;
+    app.cfg.model = "m";
+    app.cfg.yes = true;
+    app.reset_conversation();
+    g_sandbox = true;
+    CHECK(app.run_turn("go") == 0);
+    g_sandbox = false;
+    CHECK_EQ(app.msgs.back()["content"].str(), std::string("not possible"));
+    std::string req = s.requests();
+    CHECK(req.find("--sandbox allows changes only") != std::string::npos && req.find("Your last change") == std::string::npos);
+}
+
+// A failed change is settled by a later one to the same file, also under another spelling of the path or argument.
+static void test_failed_change_names(const std::string& dir) {
+    Json bad = Json::object(), good = Json::object();
+    bad.set("file_path", dir + "/./named.txt").set("old_string", "nope").set("new_string", "x");
+    good.set("path", dir + "/named.txt").set("content", "x");
+    Server s = serve({tool_sse("edit", bad), tool_sse("write", good), answer_sse("done")});
+    App app;
+    app.lm.ep = s.ep;
+    app.lm.api = 2;
+    app.cfg.model = "m";
+    app.cfg.yes = true;
+    app.reset_conversation();
+    CHECK(app.run_turn("go") == 0);
+    CHECK(app.failed_changes.empty());
+    CHECK(s.requests().find("Your last change") == std::string::npos);
+}
+
+static void test_retry() {
+    App app;
+    app.reset_conversation();
+    Server s = serve({answer_sse("plan"), answer_sse("again")});
+    app.lm.ep = s.ep;
+    app.lm.api = 2;
+    app.cfg.model = "m";
+    app.cfg.plan = true;
+    CHECK(app.run_turn("my question") == 0);
+    app.msgs.push_back(msg("user", "[clil] Continue with the task."));  // ours, not what the user typed
+    app.msgs.push_back(msg("assistant", "hm"));
+    app.cfg.plan = false;
+    app.command("/retry");
+    CHECK(app.msgs.size() == 3);
+    CHECK_EQ(app.msgs[1]["content"].str(), std::string("my question"));
+    s.requests();
+}
+
+static void test_reasoning_twice() {
+    Server s = serve({sse_response({R"({"choices":[{"index":0,"delta":{"reasoning":"hm","reasoning_content":"hm"}}]})",
+                                    R"({"choices":[{"index":0,"delta":{"content":"ok"}}]})"}, 64, 4096)});
+    LMStudio lm;
+    lm.ep = s.ep;
+    CHECK_EQ(lm.chat("{}", ChatEvents()).reasoning, std::string("hm"));
+    s.requests();
+}
+
+// ^C while the context is compacted automatically stops the turn and keeps the history.
+static void test_interrupt_compaction() {
+    int ls = socket(AF_INET, SOCK_STREAM, 0);  // accepts, never answers
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t al = sizeof a;
+    CHECK(bind(ls, (sockaddr*)&a, sizeof a) == 0 && listen(ls, 4) == 0 && getsockname(ls, (sockaddr*)&a, &al) == 0);
+    App app;
+    app.lm.ep.port = std::to_string(ntohs(a.sin_port));
+    app.lm.api = 2;
+    app.cfg.model = "m";
+    app.ctx_len = 2000;
+    app.reset_conversation();
+    for (int i = 0; i < 10; ++i)
+        app.msgs.push_back(msg(i % 2 ? "assistant" : "user", std::string(1500, 'x')));
+    size_t before = app.msgs.size();
+    fflush(stdout);
+    signal(SIGALRM, [](int) { g_interrupted = 1; });
+    alarm(1);
+    pid_t guard = fork();  // the old code waits for a second ^C
+    if (guard == 0) {
+        sleep(4);
+        kill(getppid(), SIGALRM);
+        _exit(0);
+    }
+    double t0 = now_secs();
+    CHECK(app.run_turn("go") == 130);
+    CHECK(now_secs() - t0 < 3);
+    CHECK(app.msgs.size() == before && !g_interrupted);
+    kill(guard, SIGKILL);
+    waitpid(guard, nullptr, 0);
+    signal(SIGALRM, SIG_DFL);
+    close(ls);
+}
+
 // Compaction in the middle of a turn: message positions shift, and nudges are not user turns.
 static void test_compact_mid_turn(const std::string& dir) {
     App app;
@@ -982,6 +1239,7 @@ static void test_mcp(const std::string& dir) {
         "for l in sys.stdin:\n"
         " m=json.loads(l); i=m.get('id')\n"
         " if i is None: continue\n"
+        " if 'die' in str(m.get('params')): sys.exit()\n"
         " r={'protocolVersion':'2025-06-18'} if m['method']=='initialize' else "
         "{'tools':[{'name':'echo','description':'d','inputSchema':{'type':'object'}}]} if m['method']=='tools/list' else "
         "{'content':[{'type':'text','text':'got '+json.dumps(m['params']['arguments'])}]}\n"
@@ -1030,6 +1288,11 @@ static void test_mcp(const std::string& dir) {
     // A cached server that no longer starts: the call explains, and the cache entry goes.
     setenv("CLIL_MCP_SHARE", "0", 1);  // the shared host from above may still be up
     CHECK(mcp_connect("stub", err));
+    Json die = Json::object();
+    die.set("die", 1);
+    CHECK(tool_run("stub__echo", die, 1000, 10).error);  // the server crashes: the next call starts it again
+    CHECK(!tool_run("stub__echo", args, 1000, 10).error);
+    CHECK(mcp_disconnect("stub") && mcp_connect("stub", err));
     CHECK(rename((dir + "/stub.py").c_str(), (dir + "/stub.bak").c_str()) == 0);
     o = tool_run("stub__echo", args, 1000, 10);
     CHECK(o.error && o.text.find("failed to start") != std::string::npos);
@@ -1060,12 +1323,21 @@ int main(int argc, char** argv) {
     test_openai();
     test_anthropic();
     test_tools(dir);
+    test_edit_layout(dir);
+    test_search_tree(dir);
+    test_sandbox(dir);
     test_undo(dir);
     test_reply_helpers();
     test_save_resume(dir);
     test_context_budget();
     test_fail_stop(dir);
     test_plan(dir);
+    test_yes_destructive(dir);
+    test_sandbox_refusal();
+    test_failed_change_names(dir);
+    test_retry();
+    test_reasoning_twice();
+    test_interrupt_compaction();
     test_compact_mid_turn(dir);
     test_approval_view(dir);
     test_reasoning_history(dir);
@@ -1073,6 +1345,7 @@ int main(int argc, char** argv) {
     test_cd(dir);
     test_skills(dir);
     test_always_key();
+    test_bash_destructive();
     test_state();
     test_mcp(dir);
     run_attached({"rm", "-rf", dir});

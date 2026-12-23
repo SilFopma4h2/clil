@@ -127,7 +127,7 @@ clil /models                           # any slash command works one-shot too
 | `/init` | have the model write an `AGENTS.md` and create a `CLIL.md` template for your own instructions (never overwrites) |
 | `/cd [dir]` | show or change the working directory |
 | `/tools` | toggle tools; off means plain chat with the smallest prompt |
-| `/yes` | toggle auto-approve for `bash` / `write` / `edit` |
+| `/yes` | toggle auto-approve for `bash` / `write` / `edit`; destructive commands still ask |
 | `/think` | show or hide the model's reasoning |
 | `/undo` | restore the files the last `write` / `edit` calls changed (not `bash`) |
 | `/diff` | show the working directory's changes (`git diff`) |
@@ -198,10 +198,26 @@ file for `write`, the command for `bash`. Your answer can be:
 - `n`: deny it and stop.
 - Anything else: deny it and pass your text to the model as an instruction.
 
-`-y` / `--yes` (or `/yes`) skips the questions.
+`-y` / `--yes` (or `/yes`) skips the questions, except for destructive commands:
+`rm`, `rmdir`, `dd`, `mkfs`, `shred`, `sudo`, `doas`, `find -delete` and
+`git push` / `reset` / `clean` / `restore`. This catches accidents; it is not a
+security boundary, a script can still delete things.
 
 In one-shot runs without a terminal, nothing that changes files or runs
-commands is allowed unless you pass `-y`.
+commands is allowed unless you pass `-y`. Destructive commands are refused even then.
+With a terminal, `-y` still waits for your answer to such a command, also in a script.
+
+`--sandbox` lets the model change files only in the working directory and the
+temp directories. It covers `write`, `edit`, `bash` and `--check`; for commands it
+uses `sandbox-exec` on macOS and Landlock on Linux (kernel 5.13+), and if that
+cannot be set up, the command does not run. It combines well with `-y`.
+
+- It guards against accidents, not hostile code. Reading and network stay open, and
+  MCP servers and your own `!cmd` are not covered. Landlock does not stop changes to
+  permissions or timestamps of existing files elsewhere.
+- Tools that write caches elsewhere (`npm`, `cargo`, `swiftc`, …) can fail, and so do
+  `sudo`, commands that use `sandbox-exec` themselves, and `git commit` when `.git` lies
+  outside the working directory (a subdirectory or a worktree).
 
 If `AGENTS.md` or `CLIL.md` exists in the working directory, clil adds it to
 the system prompt as project instructions. `~/.clil/CLIL.md` is added the same
@@ -225,10 +241,11 @@ quit.
 -s, --system TEXT    extra system instructions
 -t, --temp X         temperature
 -n, --max-tokens N   cap each reply
--y, --yes            run bash/write/edit without asking
+-y, --yes            run tools without asking, except destructive commands (rm, sudo, git push, ...)
     --no-tools       plain chat
     --no-think       hide reasoning (shows a spinner with a token count instead)
     --timeout SEC    limit per shell command (default 180)
+    --sandbox        change files only in the working directory and temp directories
     --check CMD      run CMD after the model changed files; failures go back to it (env CLIL_CHECK)
     --draft NAME     draft model for speculative decoding (same model family; LM Studio refuses it for batched MLX models)
 -q, --quiet          no status line or tool output previews
@@ -265,6 +282,35 @@ clil -H anthropic://127.0.0.1:8080 -m NAME     # Anthropic Messages API (/v1/mes
   sent back.
 - Plain HTTP only: clil has no TLS, so `https://api.openai.com` and
   `https://api.anthropic.com` need a local proxy in between.
+
+## Benchmarks
+
+Ten small tasks against a real model, each in a fresh directory with `-y`. A script checks the
+result afterwards; the model does not see that check. Three runs on a MacBook with an Apple M5 and
+32 GB, with Ornith 1.5 35B A3B (MLX, 4-bit, 128k context) in LM Studio, December 2026:
+
+| task | | passed | time (median) | tool calls (median) |
+|---|---|---|---|---|
+| `create` | write a one-line file | 3/3 | 4 s | 2 |
+| `rename` | rename a C function everywhere | 3/3 | 17 s | 5 |
+| `insert` | add a C function after another one | 3/3 | 14 s | 5 |
+| `fix` | fix a wrong comparison | 3/3 | 15 s | 3 |
+| `find` | find where a constant is defined | 3/3 | 5 s | 2 |
+| `roman` | Roman numerals in Python, with range check | 3/3 | 22 s | 2 |
+| `lru` | write an LRU cache that passes a given test | 3/3 | 21 s | 4 |
+| `wc` | count lines, words and bytes in C | 2/3 | 19 s | 3 |
+| `list` | find the bugs in a C linked list | 3/3 | 169 s | 11 |
+| `option` | add an option with validation to a C program | 3/3 | 79 s | 6 |
+
+Together 29 of 30, in 396 to 473 seconds per run. The one miss was the model's: its `wc` counted a
+line in empty input. One extra run with `--sandbox` passed 10 of 10 in 315 seconds.
+
+Times vary a lot between runs (`list` took 168 to 315 seconds), mostly with how long the model
+thinks, and three runs are few: read this as an indication, not as a ranking. Run it with your own model:
+
+```sh
+tests/bench/run.sh -m MODEL     # needs cc and python3; clil options are passed on, e.g. --sandbox
+```
 
 ## Development
 

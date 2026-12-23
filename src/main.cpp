@@ -3,6 +3,7 @@
 #include "ide.hpp"
 #include "mcp.hpp"
 #include "term.hpp"
+#include "tools.hpp"
 #include "util.hpp"
 
 #include <fcntl.h>
@@ -36,10 +37,11 @@ static void usage() {
            "  -s, --system TEXT    extra system instructions\n"
            "  -t, --temp X         temperature\n"
            "  -n, --max-tokens N   cap each reply\n"
-           "  -y, --yes            run bash/write/edit without asking\n"
+           "  -y, --yes            run tools without asking, except destructive commands (rm, sudo, git push, ...)\n"
            "      --no-tools       plain chat, no tools (smallest prompts)\n"
            "      --no-think       hide the model's reasoning\n"
            "      --timeout SEC    limit per shell command (default 180)\n"
+           "      --sandbox        change files only in the working directory and temp directories\n"
            "      --check CMD      run CMD (e.g. \"make -s\") after the model changed files; failures go back to it\n"
            "                       (env CLIL_CHECK)\n"
            "      --draft NAME     draft model for speculative decoding (small model of the same family)\n"
@@ -87,7 +89,7 @@ static void banner(App& app, bool reachable, const std::string& err) {
             if (app.ctx_len) line2 += " (ctx " + human_ctx(app.ctx_len) + ")";
         }
         line2 += std::string(app.cfg.tools ? " · tools" : " · chat only") + (app.cfg.yes ? " · auto-approve" : "") +
-                 " · /help";
+                 (g_sandbox ? " · sandbox" : "") + " · /help";
     }
     line1 += ansi::reset;
     line2 += ansi::reset;
@@ -158,6 +160,8 @@ int main(int argc, char** argv) {
             app.cfg.think = false;
         else if (s == "--timeout")
             app.cfg.timeout_s = atoi(val().c_str());
+        else if (s == "--sandbox")
+            g_sandbox = true;
         else if (s == "--check")
             app.cfg.check = val();
         else if (s == "--draft")

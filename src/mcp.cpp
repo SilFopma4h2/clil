@@ -578,6 +578,7 @@ ToolOutput mcp_call(const std::string& tool, const Json& args, size_t cap, int t
             }
             params.set("name", t.second).set("arguments", args);
             if (!request(s, "tools/call", params, timeout_s > 0 ? timeout_s : 180, res, err)) {
+                if (err == "server exited") stop(s);  // the next call starts it again
                 o.text = "Error: " + err;
                 o.summary = err;
                 return o;

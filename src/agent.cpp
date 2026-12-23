@@ -31,9 +31,12 @@ static Json message(const char* role, const std::string& content) {
     return m;
 }
 
+const char kNudge[] = "[clil] ";
+const char kPlanNote[] = "\n\n[Plan mode: use only read and search, reply with a plan.]";
+
 // Our own mid-turn prompts; the prefix tells them apart from what the user typed.
 static Json nudge(const std::string& content) {
-    return message("user", "[clil] " + content);
+    return message("user", kNudge + content);
 }
 
 static const Json& tool_schema_cache() {
@@ -61,6 +64,7 @@ std::string App::system_prompt() const {
             "- Put independent tool calls in one reply. After a successful write/edit/insert, do not read the file "
             "back just to check it.\n"
             "- Be brief. When done, say in 1-3 lines what you did and be clear about what you did.";
+        if (g_sandbox) s += "\n- Files can be changed only in the working directory and temp directories.";
         if (ide_attached())
             s += "\n- You run inside the SF-IDE editor: write/edit show up live in the user's open tabs and read "
                  "returns the editor's current text, unsaved edits included. A message may end with [SF-IDE: ...] "
@@ -218,7 +222,7 @@ void App::fit_context(bool mid_turn, size_t incoming) {
         // A kept tail ends in a tool result, so only a full summary needs the nudge.
         if (mid_turn && msgs.back()["role"].str() == "assistant")
             msgs.push_back(nudge("Continue with the task."));
-    } else {
+    } else if (!g_interrupted) {
         drop_oldest();
     }
 }
@@ -233,7 +237,7 @@ bool App::compact(bool automatic) {
     size_t keep = msgs.size(), users = 0, tail_chars = 0;
     for (size_t i = msgs.size(); i-- > 1;) {
         tail_chars += message_chars(msgs[i]);
-        if (msgs[i]["role"].str() == "user" && !starts_with(msgs[i]["content"].str(), "[clil] ") && ++users == 2) {
+        if (msgs[i]["role"].str() == "user" && !starts_with(msgs[i]["content"].str(), kNudge) && ++users == 2) {
             if (i > 1 && (double)tail_chars / 3.5 <= (ctx_len > 0 ? ctx_len : 8192) / 4.0) keep = i;
             break;
         }
@@ -257,7 +261,7 @@ bool App::compact(bool automatic) {
     sp.stop();
     std::string summary = strip_think(rep.content);
     if (rep.interrupted || !rep.error.empty() || summary.empty()) {
-        if (rep.interrupted) g_interrupted = 0;
+        if (rep.interrupted && !automatic) g_interrupted = 0;  // automatic: run_turn stops the turn
         warn("compaction failed" + (rep.error.empty() ? std::string() : ": " + rep.error));
         return false;
     }
@@ -468,8 +472,15 @@ std::string new_call_id() {
 // ------------------------------------------------------------- tools
 
 int App::approve(const std::string& tool, const Json& args, std::string& feedback) {
-    std::string key = tool_always_key(tool, args);
-    if (cfg.yes || (!key.empty() && always_allow.count(key))) return 1;
+    bool net = cfg.yes && tool == "bash" && bash_destructive(args[args["command"].is_str() ? "command" : "cmd"].str());
+    std::string key = net ? "" : tool_always_key(tool, args);
+    if ((cfg.yes && !net) || (!key.empty() && always_allow.count(key))) return 1;
+    if (tty_fd < 0 && net) {
+        feedback = "Not allowed: this command is destructive and needs a person's approval, but this session has no "
+                   "terminal to ask. Do it another way, or leave it to the user and say so.";
+        warn("  destructive command refused: no terminal to ask for approval");
+        return 0;
+    }
     if (tty_fd < 0) {
         feedback = "Not allowed: this session has no terminal to ask for permission (run clil with --yes).";
         warn("  not allowed without a terminal (use --yes)");
@@ -527,12 +538,12 @@ std::string App::exec_tool(const ToolCall& c, bool& stop) {
         if (v == 0) return feedback;
     }
     ToolOutput o = tool_run(c.name, args, tool_cap(), cfg.timeout_s);
-    if (c.name == "write" || c.name == "edit" || c.name == "insert") {
-        std::string path = args["path"].str();
-        if (o.error)
-            failed_changes.insert(path);
-        else
+    if (!o.refused && (c.name == "write" || c.name == "edit" || c.name == "insert")) {
+        std::string shown, path = tool_path(args, shown);
+        if (!o.error)
             failed_changes.erase(path), changed = true;
+        else if (!path.empty())
+            failed_changes[path] = shown;
     }
     fprintf(stderr, "  %s└ %s%s\n", ce(o.error ? ansi::red : ansi::dim), o.summary.c_str(), ce(ansi::reset));
     if (!cfg.quiet)
@@ -555,9 +566,15 @@ int App::run_turn(const std::string& user_text) {
     failed_changes.clear();
     changed = false;
     tool_new_turn();
+    auto cancelled = [] {  // ^C while the context was being compacted
+        if (!g_interrupted) return false;
+        g_interrupted = 0;
+        note("interrupted");
+        return true;
+    };
     fit_context(false, user_text.size());
-    msgs.push_back(message("user", cfg.plan ? user_text + "\n\n[Plan mode: use only read and search, reply with a plan.]"
-                                            : user_text));
+    if (cancelled()) return 130;
+    msgs.push_back(message("user", cfg.plan ? user_text + kPlanNote : user_text));
     long long gen_tokens = 0;
     double gen_secs = 0;
     std::string last_sig, fail_key;
@@ -566,6 +583,7 @@ int App::run_turn(const std::string& user_text) {
 
     for (int step = 0;; ++step) {
         if (step > 0) fit_context(true, 0);
+        if (step > 0 && cancelled()) return 130;
         Spinner sp;
         sp.start(step ? "working" : "thinking");
         Printer pr(cfg.think, sp);
@@ -650,7 +668,7 @@ int App::run_turn(const std::string& user_text) {
             ++nudges;
             std::string paths;
             for (auto& p : failed_changes)
-                paths += (paths.empty() ? "" : ", ") + p;
+                paths += (paths.empty() ? "" : ", ") + p.second;
             note("  ↻ the change to " + paths + " failed; asking the model to fix it");
             msgs.push_back(nudge("Your last change to " + paths +
                                  " FAILED, so the file is unchanged. Do not claim it worked. Call the "
@@ -721,8 +739,8 @@ int App::run_turn(const std::string& user_text) {
         }
     }
     // Small models sometimes claim success after a failed edit: say what really happened.
-    for (auto& path : failed_changes)
-        warn("⚠ " + path + " was not changed: the last edit/write of it failed");
+    for (auto& p : failed_changes)
+        warn("⚠ " + p.second + " was not changed: the last edit/write of it failed");
     if ((interactive || isatty(2)) && !cfg.quiet && gen_tokens > 0) {
         std::string ctx = human_tokens(estimate_tokens());
         if (ctx_len > 0) ctx += "/" + human_ctx(ctx_len);
