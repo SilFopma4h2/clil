@@ -209,12 +209,14 @@ With a terminal, `-y` still waits for your answer to such a command, also in a s
 
 `--sandbox` lets the model change files only in the working directory and the
 temp directories. It covers `write`, `edit`, `bash` and `--check`; for commands it
-uses `sandbox-exec` on macOS and Landlock on Linux (kernel 5.13+), and if that
-cannot be set up, the command does not run. It combines well with `-y`.
+uses `sandbox-exec` on macOS and Landlock on Linux, and if that cannot be set up,
+the command does not run. It combines well with `-y`.
 
 - It guards against accidents, not hostile code. Reading and network stay open, and
   MCP servers and your own `!cmd` are not covered. Landlock does not stop changes to
   permissions or timestamps of existing files elsewhere.
+- Linux needs kernel 5.13 or newer with Landlock enabled, as in Ubuntu. The Raspberry Pi OS
+  kernel is built without it, so there `--sandbox` refuses every command.
 - Tools that write caches elsewhere (`npm`, `cargo`, `swiftc`, …) can fail, and so do
   `sudo`, commands that use `sandbox-exec` themselves, and `git commit` when `.git` lies
   outside the working directory (a subdirectory or a worktree).
