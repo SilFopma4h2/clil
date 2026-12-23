@@ -306,6 +306,7 @@ ChatReply LMStudio::chat(const std::string& body, const ChatEvents& ev) {
             rep.deltas++;
             rep.reasoning += r;
             if (ev.reasoning) ev.reasoning(r);
+            break;  // some servers send the same text under both names
         }
         const std::string& c = d["content"].str();
         if (!c.empty()) {

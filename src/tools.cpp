@@ -64,8 +64,9 @@ static std::string arg_str(const Json& a, std::initializer_list<const char*> key
     return "";
 }
 
-// shortcut: lexical check, symlinks are not resolved; upgrade to realpath if that matters.
-bool path_outside_cwd(const std::string& path) {
+// Absolute, without "." and "..": one name per file however the model writes it.
+// shortcut: lexical, symlinks are not resolved; upgrade to realpath if that matters.
+static std::string norm_path(const std::string& path) {
     std::string p = expand_home(path);
     if (p.empty() || p[0] != '/') p = cwd() + "/" + p;
     std::vector<std::string> parts;
@@ -83,7 +84,11 @@ bool path_outside_cwd(const std::string& path) {
     }
     std::string norm;
     for (auto& x : parts) norm += "/" + x;
-    std::string root = cwd();
+    return norm;
+}
+
+bool path_outside_cwd(const std::string& path) {
+    std::string norm = norm_path(path), root = cwd();
     return !(norm == root || starts_with(norm, (root + "/").c_str()));
 }
 
@@ -157,6 +162,11 @@ static std::string arg_path(const Json& a) {
             p = m.second.str();
     }
     return p;
+}
+
+std::string tool_path(const Json& args, std::string& shown) {
+    shown = arg_path(args);
+    return shown.empty() ? "" : norm_path(shown);
 }
 
 static std::string arg_keys(const Json& a) {
@@ -375,7 +385,8 @@ struct Backup {
 std::vector<std::vector<Backup>> g_undo;  // one group per turn that changed files, oldest first
 bool g_new_turn = true;
 
-void backup(const std::string& p) {
+void backup(const std::string& path) {
+    std::string p = path[0] == '/' ? path : cwd() + "/" + path;  // still right for /undo after a /cd
     if (g_new_turn) {
         g_undo.emplace_back();
         g_new_turn = false;
@@ -440,6 +451,18 @@ static std::string changed_lines(const std::string& data, size_t first, size_t n
     return out;
 }
 
+// Models write \n; in a file with \r\n line endings the new text gets those too.
+static std::string match_eol(const std::string& s, const std::string& data) {
+    size_t nl = data.find('\n');
+    if (nl == std::string::npos || !nl || data[nl - 1] != '\r' || s.find('\r') != std::string::npos) return s;
+    std::string out;
+    for (char c : s) {
+        if (c == '\n') out += '\r';
+        out += c;
+    }
+    return out;
+}
+
 ToolOutput run_insert(const std::string& path, long line, const std::string& text, size_t cap) {
     std::string p = expand_home(path);
     if (p.empty()) return fail("missing 'path'");
@@ -452,6 +475,7 @@ ToolOutput run_insert(const std::string& path, long line, const std::string& tex
                         line, path.c_str(), lines.size()));
     std::string ins = strip_line_numbers(text);
     if (ins.back() != '\n') ins += '\n';
+    ins = match_eol(ins, data);
     size_t at = 0;  // byte offset just after line `line`
     for (long i = 0; i < line; ++i) {
         size_t nl = data.find('\n', at);
@@ -471,10 +495,40 @@ ToolOutput run_insert(const std::string& path, long line, const std::string& tex
     return o;
 }
 
+static std::string indent_of(const std::string& line) {
+    return line.substr(0, std::min(line.find_first_not_of(" \t"), line.size()));
+}
+
+// `old_lines` matched `file_lines` apart from indentation. When the model kept its own (wrong) indentation in the new
+// text, add what it left out, so the result lines up with the file.
+static std::string restore_indent(const std::string& text, const std::vector<std::string>& old_lines,
+                                  const std::vector<std::string>& file_lines) {
+    std::string first, rest;  // often only the first line lost its indentation
+    bool others = false;
+    for (size_t i = 0; i < old_lines.size(); ++i) {
+        if (trim(old_lines[i]).empty()) continue;
+        std::string have = indent_of(file_lines[i]), given = indent_of(old_lines[i]);
+        if (!ends_with(have, given.c_str())) return text;
+        std::string missing = have.substr(0, have.size() - given.size());
+        if (!i)
+            first = rest = missing;
+        else if (!others)
+            rest = missing, others = true;
+        else if (missing != rest)
+            return text;
+    }
+    auto lines = split_lines(text);
+    if (lines.empty() || indent_of(lines[0]) != indent_of(old_lines[0])) return text;
+    std::string out;
+    for (size_t i = 0; i < lines.size(); ++i)
+        out += (i ? "\n" : "") + (trim(lines[i]).empty() ? "" : i ? rest : first) + lines[i];
+    return out;
+}
+
 // Replaces the one place where old_in occurs in `data`. On failure `data` is untouched and `why` says what is wrong.
 static bool apply_edit(std::string& data, const std::string& old_in, const std::string& new_in, std::string& why,
                        size_t& line) {
-    std::string old_s = strip_line_numbers(old_in), new_s = strip_line_numbers(new_in);
+    std::string old_s = match_eol(strip_line_numbers(old_in), data), new_s = match_eol(strip_line_numbers(new_in), data);
     if (old_s.empty()) {
         why = "old_string is empty; use write to create a file";
         return false;
@@ -522,10 +576,12 @@ static bool apply_edit(std::string& data, const std::string& old_in, const std::
         at = starts[hit];
         size_t e = data.find('\n', starts[hit + k - 1]);
         len = (e == std::string::npos ? data.size() : e) - at;
-        while (!repl.empty() && repl.back() == '\n')
+        if (data[at + len - 1] == '\r') --len;
+        while (!repl.empty() && (repl.back() == '\n' || repl.back() == '\r'))
             repl.pop_back();
-        while (!repl.empty() && repl.front() == '\n')
+        while (!repl.empty() && (repl.front() == '\n' || repl.front() == '\r'))
             repl.erase(0, 1);
+        repl = restore_indent(repl, want, split_lines(data.substr(at, len)));
     }
     data.replace(at, len, repl);
     line = 1 + (size_t)std::count(data.begin(), data.begin() + (long)at, '\n');
@@ -591,8 +647,15 @@ const size_t kMaxMatches = 100;
 
 void search_file(Search& s, const std::string& path) {
     if (!s.glob.empty()) {
-        size_t sl = path.rfind('/');
-        if (fnmatch(s.glob.c_str(), path.c_str() + (sl == std::string::npos ? 0 : sl + 1), 0) != 0) return;
+        std::string g = s.glob, name = path.substr(path.rfind('/') + 1);
+        while (starts_with(g, "**/") || starts_with(g, "./"))
+            g.erase(0, g.find('/') + 1);
+        if (g.find('/') != std::string::npos) {  // about the whole path; "a/**/b" also matches a/b
+            for (size_t p; (p = g.find("**/")) != std::string::npos;)
+                g.replace(p, 3, "*");
+            g = "*/" + g, name = "/" + path;
+        }
+        if (fnmatch(g.c_str(), name.c_str(), 0) != 0) return;
     }
     if (!s.has_re) {
         ++s.matches;
@@ -600,7 +663,8 @@ void search_file(Search& s, const std::string& path) {
         return;
     }
     std::string data, err;
-    if (!read_file(path, data, err) || data.size() > (2u << 20)) return;
+    struct stat st;  // size first: a folder with model files must not be read into memory
+    if (stat(path.c_str(), &st) != 0 || st.st_size > (2 << 20) || !read_file(path, data, err)) return;
     if (memchr(data.data(), 0, std::min<size_t>(data.size(), 8192))) return;
     ++s.files;
     size_t ln = 0;
@@ -631,10 +695,11 @@ void search_dir(Search& s, const std::string& dir) {
             skip |= fnmatch(g.c_str(), n.c_str(), 0) == 0;
         if (skip) continue;
         std::string p = dir == "." ? n : dir + (dir.back() == '/' ? "" : "/") + n;
-        if (is_dir(p))
-            search_dir(s, p);
-        else if (is_file(p))
+        struct stat st;
+        if (is_file(p))
             search_file(s, p);
+        else if (lstat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode))  // not through links: they can form a loop
+            search_dir(s, p);
     }
 }
 }  // namespace
@@ -907,8 +972,11 @@ ToolOutput tool_run(const std::string& name, const Json& a, size_t cap, int time
     std::string path = arg_path(a);
     if (path.empty() && (name == "read" || name == "write" || name == "edit" || name == "insert"))
         return fail("missing 'path' (you sent: " + arg_keys(a) + "). Use the exact argument name 'path', e.g. {\"path\":\"src/main.cpp\"}");
-    if (g_sandbox && (name == "write" || name == "edit" || name == "insert") && !sandbox_allows(path))
-        return fail(path + ": --sandbox allows changes only in the working directory and temp directories");
+    if (g_sandbox && (name == "write" || name == "edit" || name == "insert") && !sandbox_allows(path)) {
+        ToolOutput o = fail(path + ": --sandbox allows changes only in the working directory and temp directories");
+        o.refused = true;
+        return o;
+    }
     if (name == "read") return run_read(path, arg_long(a, "offset", 0), arg_long(a, "limit", 0), cap);
     if (name == "search") {
         bool ic = a["ignore_case"].boolean();

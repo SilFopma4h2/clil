@@ -1,6 +1,7 @@
 // Application state shared by the agent loop (agent.cpp) and the slash
 // commands (commands.cpp).
 #pragma once
+#include <map>
 #include <set>
 #include <string>
 #include <utility>
@@ -35,7 +36,7 @@ public:
     long long ctx_used = -1;  // tokens in context as of `ctx_used_msgs` messages (from usage)
     size_t ctx_used_msgs = 0;
     std::set<std::string> always_allow;
-    std::set<std::string> failed_changes;  // files whose write/edit failed this turn
+    std::map<std::string, std::string> failed_changes;  // files whose write/edit failed this turn -> name to show
     bool changed = false;                  // a write/edit/insert succeeded since the last check run
     int tty_fd = -1;                       // /dev/tty for approvals, -1 if none
     bool interactive = false;              // REPL (status lines, hints)
@@ -78,6 +79,10 @@ private:
     int approve(const std::string& tool, const Json& args, std::string& feedback);
     size_t tool_cap() const;
 };
+
+// Added by us to user messages.
+extern const char kNudge[];     // starts our own mid-turn prompts
+extern const char kPlanNote[];  // ends a message sent in plan mode
 
 // Messages to the user on stderr; error() also counts into g_errors (exit status).
 extern int g_errors;

@@ -11,6 +11,7 @@ struct ToolOutput {
     std::string summary;               // one line for the user
     std::vector<std::string> preview;  // a few lines shown to the user
     bool error = false;
+    bool refused = false;  // by --sandbox: trying again cannot help
 };
 
 Json tool_schemas();
@@ -22,6 +23,8 @@ bool tool_known(const std::string& name);
 std::string tool_always_key(const std::string& name, const Json& args);
 bool bash_destructive(const std::string& cmd);  // still needs approval with --yes
 bool path_outside_cwd(const std::string& path);
+// The file a call is about, as one normalised name; `shown` is how the model wrote it.
+std::string tool_path(const Json& args, std::string& shown);
 
 // One-line description of a call, e.g. "bash  ls -la"; plus a preview of a pending change.
 std::string tool_title(const std::string& name, const Json& args);

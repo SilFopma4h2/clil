@@ -755,10 +755,11 @@ bool App::command(const std::string& line) {
         note(fmt("resumed %s", plural(loaded.size(), "message").c_str()));
     } else if (cmd == "/retry") {
         size_t i = msgs.size();
-        while (i > 1 && msgs[i - 1]["role"].str() != "user")
+        while (i > 1 && (msgs[i - 1]["role"].str() != "user" || starts_with(msgs[i - 1]["content"].str(), kNudge)))
             --i;
         if (i <= 1) return note("nothing to retry"), true;
         std::string text = msgs[i - 1]["content"].str();
+        if (ends_with(text, kPlanNote)) text.resize(text.size() - strlen(kPlanNote));  // run_turn adds it if still on
         msgs.resize(i - 1);  // back to the prefix LM Studio has cached
         ctx_used = -1, ctx_used_msgs = 0;
         run_turn(text);
