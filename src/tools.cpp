@@ -161,6 +161,11 @@ static std::string arg_path(const Json& a) {
                                   m.first.find("name") != std::string::npos))
             p = m.second.str();
     }
+    // They also drop the leading slash of an absolute path. The relative reading wins when it exists, and in a
+    // directory like /src, where "src/a.c" is more likely a new subdirectory.
+    std::string bare = cwd().substr(1);
+    if (bare.find('/') != std::string::npos && starts_with(p + "/", (bare + "/").c_str()) && access(bare.c_str(), F_OK) != 0)
+        p = "/" + p;
     return p;
 }
 
@@ -946,7 +951,14 @@ ToolOutput run_bash(const std::string& cmd, size_t cap, int timeout_s) {
     if (dropped) o.text += fmt("\n[%zu more bytes not captured]", dropped);
     if (timed_out) o.text += fmt("\n[killed: timed out after %ds]", timeout_s);
     if (interrupted) o.text += "\n[interrupted by user]";
+    std::string hint;
+    int sig = code - 128;  // sh reports a crashed child this way too
+    if ((sig == SIGSEGV || sig == SIGABRT || sig == SIGBUS || sig == SIGFPE) && text.find("Sanitizer") == std::string::npos)
+        hint = fmt("\n[crashed: %s; if it is C or C++, rebuild with -g -fsanitize=address,undefined to see where]", strsignal(sig));
+    if (code == 127 && timeout_s > 0 && text.find(": timeout: ") != std::string::npos)
+        hint = fmt("\n[timeout does not exist here; run the command without it, clil stops commands after %ds]", timeout_s);
     o.text += o.text.empty() ? fmt("(no output) [exit %d]", code) : fmt("\n[exit %d]", code);
+    o.text += hint;
     o.summary =
         timed_out ? fmt("timed out after %ds", timeout_s) : fmt("exit %d · %s", code, plural(nlines, "line").c_str());
     o.error = code != 0;

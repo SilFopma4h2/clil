@@ -8,6 +8,7 @@
 
 #include <sys/utsname.h>
 #include <unistd.h>
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -57,13 +58,16 @@ std::string App::system_prompt() const {
     if (cfg.tools) {
         s = "You are clil, a coding agent working in the user's terminal.\n"
             "Use the tools to inspect and change files and to run commands; never guess file contents.\n"
-            "- Use search to find code instead of guessing paths.\n"
+            "- Use search to find code instead of guessing paths; inside the working directory, use relative paths.\n"
+            "- Copy names, values and formats from the request exactly, including case.\n"
             "- Read a file before editing it; copy old_string exactly from the file.\n"
             "- If a tool returns Error, fix the call and retry; never claim success after an error.\n"
             "- Shell commands must be non-interactive.\n"
             "- Put independent tool calls in one reply. After a successful write/edit/insert, do not read the file "
             "back just to check it.\n"
-            "- Be brief. When done, say in 1-3 lines what you did and be clear about what you did.";
+            "- Test each requirement and boundary case once, with input that a wrong program would fail; when they "
+            "pass, stop.\n"
+            "- Be brief. When done, say in 1-3 lines what you did; report only checks you really ran.";
         if (g_sandbox) s += "\n- Files can be changed only in the working directory and temp directories.";
         if (ide_attached())
             s += "\n- You run inside the SF-IDE editor: write/edit show up live in the user's open tabs and read "
@@ -71,7 +75,7 @@ std::string App::system_prompt() const {
                  "saying which file and selection the user has open; use it for \"this file\" or \"the selection\".";
     } else {
         s = "You are clil, a concise assistant in the user's terminal (" + os + ", " + date +
-            "). Answer briefly; put code in fenced blocks.";
+            "). You have no tools and cannot run commands: answer directly. Answer briefly; put code in fenced blocks.";
     }
     for (const std::string& name : {home_dir() + "/.clil/CLIL.md", std::string("AGENTS.md"), std::string("CLIL.md")}) {
         std::string body, err;
@@ -435,9 +439,10 @@ std::string strip_think(const std::string& s) {
 }
 
 // Some models print tool calls as text instead of using the API field.
+static const char* const kCallTags[][2] = {{"<tool_call>", "</tool_call>"}, {"[TOOL_REQUEST]", "[END_TOOL_REQUEST]"}};
+
 void extract_text_tool_calls(std::string& content, std::vector<ToolCall>& calls) {
-    static const char* tags[][2] = {{"<tool_call>", "</tool_call>"}, {"[TOOL_REQUEST]", "[END_TOOL_REQUEST]"}};
-    for (auto& t : tags) {
+    for (auto& t : kCallTags) {
         size_t a;
         while ((a = content.find(t[0])) != std::string::npos) {
             size_t ol = strlen(t[0]), b = content.find(t[1], a + ol);
@@ -453,6 +458,20 @@ void extract_text_tool_calls(std::string& content, std::vector<ToolCall>& calls)
         }
     }
     content = trim(content);
+}
+
+// True if the reply is nothing but such calls, in any syntax; prose or a code block around them makes it an answer.
+static bool only_text_tool_calls(std::string s) {
+    if (s.empty()) return false;
+    do {
+        auto t = std::find_if(std::begin(kCallTags), std::end(kCallTags), [&](auto& x) { return starts_with(s, x[0]); });
+        if (t == std::end(kCallTags)) return false;
+        std::string inner = trim(s.substr(strlen((*t)[0])));
+        if (inner[0] != '{' && inner[0] != '<') return false;  // a sentence about the tag
+        size_t b = inner.find((*t)[1]);
+        s = b == std::string::npos ? "" : trim(inner.substr(b + strlen((*t)[1])));
+    } while (!s.empty());
+    return true;
 }
 
 namespace {
@@ -676,12 +695,18 @@ int App::run_turn(const std::string& user_text) {
                                  "in the error (or use write with the full new content)."));
             continue;
         }
-        if (calls.empty() && clean.empty() && !pr.answered() && rep.finish != "length" && !empty_nudged) {
+        bool typed_call = !cfg.tools && only_text_tool_calls(clean);
+        if (calls.empty() && (typed_call || (clean.empty() && !pr.answered())) && rep.finish != "length" &&
+            !empty_nudged) {
             // Thinking models sometimes stop after their reasoning without acting: ask once to go on.
+            // Without tools, some type a tool call instead of an answer: ask once for the answer.
             empty_nudged = true;
-            note("  ↻ empty reply; asking the model to continue");
-            msgs.pop_back();
-            msgs.push_back(nudge("Continue with the task."));
+            note(typed_call ? "  ↻ tools are off; asking the model to answer without them"
+                            : "  ↻ empty reply; asking the model to continue");
+            if (!typed_call) msgs.pop_back();
+            msgs.push_back(nudge(typed_call ? "No tools are available and nothing was run. Answer directly, without a "
+                                              "tool call."
+                                            : "Continue with the task."));
             continue;
         }
         if (calls.empty() && changed && !cfg.check.empty()) {
