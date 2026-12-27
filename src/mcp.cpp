@@ -17,9 +17,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <utility>
-#ifdef __APPLE__
-#include <mach-o/dyld.h>
-#endif
 
 namespace {
 
@@ -249,17 +246,6 @@ int dial(const std::string& path) {
     if (connect(fd, (sockaddr*)&a, sizeof a) < 0) return close(fd), -1;
     fcntl(fd, F_SETFD, FD_CLOEXEC);
     return fd;
-}
-
-std::string self_exe() {
-    char b[PATH_MAX];
-#ifdef __APPLE__
-    uint32_t n = sizeof b;
-    return _NSGetExecutablePath(b, &n) == 0 ? b : "";
-#else
-    ssize_t n = readlink("/proc/self/exe", b, sizeof b - 1);
-    return n > 0 ? std::string(b, (size_t)n) : "";
-#endif
 }
 
 // Connects to the host of this server, starting it first if no clil has yet.

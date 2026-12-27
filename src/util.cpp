@@ -6,6 +6,10 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <climits>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #include <algorithm>
 #include <cerrno>
 #include <cstdarg>
@@ -145,6 +149,17 @@ std::string human_tokens(long long n) {
 
 std::string human_ctx(long long n) {
     return n >= 1024 && n % 1024 == 0 ? fmt("%lldk", n / 1024) : human_tokens(n);
+}
+
+std::string self_exe() {
+    char b[PATH_MAX];
+#ifdef __APPLE__
+    uint32_t n = sizeof b;
+    return _NSGetExecutablePath(b, &n) == 0 ? b : "";
+#else
+    ssize_t n = readlink("/proc/self/exe", b, sizeof b - 1);
+    return n > 0 ? std::string(b, (size_t)n) : "";
+#endif
 }
 
 std::string home_dir() {

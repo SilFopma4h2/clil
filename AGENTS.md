@@ -11,6 +11,7 @@
   - `main.cpp`: Entry point & REPL
   - `agent.cpp`: Turn loop & context management
   - `tools.cpp`: `read`, `write`, `edit`, `bash` tools
+  - `agents.cpp`: the `agent` tool: sub-agents as child processes
   - `lmstudio.cpp`: LM Studio API client, plus Ollama, OpenAI and Anthropic servers
   - `http.cpp`: Custom HTTP/1.1 client (no libcurl)
   - `json.cpp`: Custom JSON parser/serializer

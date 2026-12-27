@@ -7,8 +7,10 @@
 #include "util.hpp"
 
 #include <sys/utsname.h>
+#include <termios.h>
 #include <unistd.h>
 #include <algorithm>
+#include <csignal>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -16,13 +18,16 @@
 void note(const std::string& s) {
     fprintf(stderr, "%s%s%s\n", ce(ansi::dim), s.c_str(), ce(ansi::reset));
 }
+bool g_sub = false;
 void warn(const std::string& s) {
+    if (g_sub) printf("[clil] %s\n", s.c_str());  // the parent only sees our stdout
     fprintf(stderr, "%s%s%s\n", ce(ansi::yellow), s.c_str(), ce(ansi::reset));
 }
 int g_errors = 0;
 
 void error(const std::string& s) {
     ++g_errors;
+    if (g_sub) printf("error: %s\n", s.c_str());
     fprintf(stderr, "%serror:%s %s\n", ce(ansi::red), ce(ansi::reset), s.c_str());
 }
 
@@ -490,10 +495,21 @@ std::string new_call_id() {
 
 // ------------------------------------------------------------- tools
 
+static bool needs_person(bool yes, const std::string& tool, const Json& args) {
+    return yes && tool == "bash" && bash_destructive(args[args["command"].is_str() ? "command" : "cmd"].str());
+}
+
+bool App::pre_approved(const std::string& tool, const Json& args) const {
+    if (tool == "agent") return cfg.yes && tty_fd < 0;  // asked only for a /subagents plan
+    if (needs_person(cfg.yes, tool, args)) return false;
+    std::string key = tool_always_key(tool, args);
+    return cfg.yes || (!key.empty() && always_allow.count(key));
+}
+
 int App::approve(const std::string& tool, const Json& args, std::string& feedback) {
-    bool net = cfg.yes && tool == "bash" && bash_destructive(args[args["command"].is_str() ? "command" : "cmd"].str());
-    std::string key = net ? "" : tool_always_key(tool, args);
-    if ((cfg.yes && !net) || (!key.empty() && always_allow.count(key))) return 1;
+    if (pre_approved(tool, args)) return 1;
+    bool net = needs_person(cfg.yes, tool, args);
+    std::string key = net || tool == "agent" ? "" : tool_always_key(tool, args);
     if (tty_fd < 0 && net) {
         feedback = "Not allowed: this command is destructive and needs a person's approval, but this session has no "
                    "terminal to ask. Do it another way, or leave it to the user and say so.";
@@ -510,6 +526,7 @@ int App::approve(const std::string& tool, const Json& args, std::string& feedbac
                              tool.c_str(), ce(ansi::reset), key.empty() ? "" : " / [a]lways ", key.c_str());
     std::string ans;
     LineEditor::Result r = ed.read(prompt, display_width(prompt), ans);
+    if (cfg.sub && r == LineEditor::Cancel) kill(0, SIGINT);  // ^C at a sub-agent's question stops them all
     if (r != LineEditor::Line) return -1;
     std::string a = lower(trim(ans));
     if (a.empty() || a == "y" || a == "yes" || a == "j" || a == "ja") return 1;
@@ -522,20 +539,55 @@ int App::approve(const std::string& tool, const Json& args, std::string& feedbac
     return 0;
 }
 
+namespace {
+// A sub-agent's stderr is thrown away, except while it asks for approval: then it goes to the terminal,
+// and the others wait, so there is one question at a time.
+struct AskOnTerminal {
+    int lock = -2, saved = -1;
+    void begin(int tty) {
+        lock = clil_lock(tty_lock_name().c_str(), [](void*, int) { return g_interrupted ? 1 : 0; }, nullptr);
+        fflush(stderr);
+        saved = dup(2);
+        dup2(tty, 2);
+        tcflush(tty, TCIFLUSH);  // keys typed before the question must not answer it
+    }
+    ~AskOnTerminal() { end(); }
+    void end() {
+        if (saved < 0) return;
+        fflush(stderr);
+        dup2(saved, 2);
+        close(saved);
+        saved = -1;
+        clil_unlock(lock);
+    }
+};
+}  // namespace
+
 std::string App::exec_tool(const ToolCall& c, bool& stop) {
-    int cols = term_cols();
     Json args;
     std::string perr;
     bool parsed = Json::parse(c.args, args, &perr) && args.is_obj();
     std::string title = parsed ? visible(tool_title(c.name, args)) : "(invalid arguments)";
     std::string head =
         fmt("%s●%s %s%s%s ", ce(ansi::green), ce(ansi::reset), ce(ansi::bold), visible(c.name).c_str(), ce(ansi::reset));
+    int cols = term_cols();
     size_t room = (size_t)std::max(20, cols - (int)c.name.size() - 4);
-    if (!tool_mutates(c.name)) title = utf8_clip(title, room);  // what needs approval is shown in full, wrapped
-    fprintf(stderr, "%s%s\n", head.c_str(), title.c_str());
+    std::string shown_title = tool_mutates(c.name) ? title : utf8_clip(title, room);  // approvals are shown in full
+    fprintf(stderr, "%s%s\n", head.c_str(), shown_title.c_str());
+    AskOnTerminal ask;
+    if (cfg.sub && tty_fd >= 0 && parsed && !cfg.plan && tool_mutates(c.name) && !pre_approved(c.name, args)) {
+        ask.begin(tty_fd);
+        if (g_interrupted) {
+            stop = true;
+            return "Skipped: the user stopped this turn.";
+        }
+        cols = term_cols();  // only now is stderr the terminal
+        room = (size_t)std::max(20, cols - (int)c.name.size() - 4);
+        fprintf(stderr, "\r\x1b[Kagent %d %s%s\n", cfg.sub_id, head.c_str(), title.c_str());
+    }
     if (!parsed)
         return "Error: arguments are not a valid JSON object (" + perr + "). Call the tool again with valid JSON.";
-    if (!tool_known(c.name)) return "Error: unknown tool '" + c.name + "'; available: bash, read, search, write, edit, insert.";
+    if (!tool_known(c.name)) return "Error: unknown tool '" + c.name + "'; available: bash, read, search, write, edit, insert, agent.";
 
     if (cfg.plan && tool_mutates(c.name)) {
         return "Error: not allowed in plan mode; use read or search, then reply with a plan.";
@@ -552,11 +604,38 @@ std::string App::exec_tool(const ToolCall& c, bool& stop) {
         if (v < 0) {
             stop = true;
             note("  └ denied");
+            // The parent only sees our stdout.
+            if (cfg.sub) printf("The user denied %s %s; do not retry it.\n", c.name.c_str(), title.c_str());
             return "The user denied this tool call. Stop and wait for new instructions.";
         }
         if (v == 0) return feedback;
+        ask.end();  // the others may ask while this one runs
     }
-    ToolOutput o = tool_run(c.name, args, tool_cap(), cfg.timeout_s);
+    ToolOutput o;
+    if (c.name == "agent") {
+        if (cfg.sub) return "Error: a sub-agent cannot start agents; do the task yourself.";
+        if (!*clil_dir()) return "Error: agents need a private run directory (see /doctor); do the tasks yourself.";
+        std::vector<std::string> tasks;
+        for (auto& t : args["tasks"].items())
+            if (!trim(t.str()).empty()) tasks.push_back(t.str());
+        if (tasks.empty() || tasks.size() > 4) return "Error: 'tasks' must be a list of 1 to 4 task descriptions.";
+        for (auto& t : tasks)
+            fprintf(stderr, "  %s%s%s\n", ce(ansi::dim), (confirm_agents ? visible(t) : utf8_clip(visible(t), room)).c_str(),
+                    ce(ansi::reset));
+        if (confirm_agents) {
+            confirm_agents = 2;
+            std::string feedback;
+            int v = approve(c.name, args, feedback);
+            if (v < 0) {
+                stop = true;
+                note("  └ denied");
+                return "The user rejected the plan. Stop and wait for new instructions.";
+            }
+            if (v == 0) return feedback;
+        }
+        o = run_agents(tasks, changed);
+    } else
+        o = tool_run(c.name, args, tool_cap(), cfg.timeout_s);
     if (!o.refused && (c.name == "write" || c.name == "edit" || c.name == "insert")) {
         std::string shown, path = tool_path(args, shown);
         if (!o.error)
@@ -600,7 +679,9 @@ int App::run_turn(const std::string& user_text) {
     int repeats = 0, rc = 0, nudges = 0, fails = 0, checks = 0, loops = 0;
     bool empty_nudged = false;
 
+    const pid_t parent = getppid();
     for (int step = 0;; ++step) {
+        if (cfg.sub && getppid() != parent) return 1;  // a sub-agent must not outlive its parent
         if (step > 0) fit_context(true, 0);
         if (step > 0 && cancelled()) return 130;
         Spinner sp;

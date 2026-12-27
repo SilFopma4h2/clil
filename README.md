@@ -129,6 +129,7 @@ clil /models                           # any slash command works one-shot too
 | `/tools` | toggle tools; off means plain chat with the smallest prompt |
 | `/yes` | toggle auto-approve for `bash` / `write` / `edit`; destructive commands still ask |
 | `/think` | show or hide the model's reasoning |
+| `/subagents <task>` | the model plans 1-4 sub-agents, you approve the plan (or say what to change), then you watch them work |
 | `/undo` | restore the files the last `write` / `edit` calls changed (not `bash`) |
 | `/diff` | show the working directory's changes (`git diff`) |
 | `/save [file]` | save the conversation as Markdown; a `.json` copy is written next to it for `/resume` |
@@ -184,6 +185,16 @@ yours or not private, clil works without coordination.
 | `write` | create or overwrite a file (creates parent directories) | yes |
 | `edit` | replace one exact, unique snippet (or several at once with `edits`, all or none); tolerates indentation drift | yes |
 | `bash` | run `sh -c` in the working directory, non-interactive, with a timeout | yes |
+| `agent` | run up to 4 tasks at once, each in a sub-agent (see below) | its sub-agents ask |
+
+**Sub-agents.** `agent` starts one `clil` process per task on the same server and
+model instance, so the model is not loaded again. They run side by side up to the
+model's `parallel` setting (the rest wait in the queue) and share its context.
+They have the same tools and permissions (`-y`, `--sandbox`, plan mode, "always",
+MCP); their questions reach your terminal one at a time. They cannot start agents
+themselves, "always" and `n` given to a sub-agent count for that one only,
+`/undo` does not cover their changes, and two that edit the same file
+can overwrite each other.
 
 Before asking, clil shows the change: a diff for `edit`, the start of the
 file for `write`, the command for `bash`. Your answer can be:

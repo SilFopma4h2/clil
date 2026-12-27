@@ -123,7 +123,7 @@ int main(int argc, char** argv) {
     if (const char* c = getenv("CLIL_CHECK")) app.cfg.check = c;
     bool no_color = getenv("NO_COLOR") && *getenv("NO_COLOR");
 
-    std::vector<std::string> words;
+    std::vector<std::string> words, mcp;
     for (int i = 1; i < argc; ++i) {
         std::string s = argv[i];
         auto val = [&]() -> std::string {
@@ -138,6 +138,17 @@ int main(int argc, char** argv) {
                 words.push_back(argv[i]);
         } else if (s == "--mcp-host")  // internal: shared MCP server process, see mcp.cpp
             return mcp_host_main(val());
+        // internal: a sub-agent of another clil, see agents.cpp
+        else if (s == "--sub")
+            app.cfg.sub = std::max(1, atoi(val().c_str()));
+        else if (s == "--sub-id")
+            app.cfg.sub_id = atoi(val().c_str());
+        else if (s == "--plan")
+            app.cfg.plan = true;
+        else if (s == "--allow")
+            app.always_allow.insert(val());
+        else if (s == "--mcp")
+            mcp.push_back(val());
         else if (s == "--slots")
             app.lm.slots = atoi(val().c_str());
         else if (s == "-m" || s == "--model")
@@ -207,7 +218,11 @@ int main(int argc, char** argv) {
     struct stat st;
     bool piped = !isatty(0) && fstat(0, &st) == 0 &&
                  (S_ISFIFO(st.st_mode) || S_ISREG(st.st_mode) || (prompt.empty() && !S_ISCHR(st.st_mode)));
+    g_sub = app.cfg.sub > 0;
     clil_open(nullptr);
+    if (app.cfg.sub) app.cfg.check.clear();  // the parent runs it once, when all are done
+    for (auto& name : mcp)
+        if (!mcp_connect(name, err)) warn(err);
     app.pick_host();
     bool reachable = app.refresh_models(err);
     if (reachable && app.cfg.model.empty())
@@ -221,10 +236,11 @@ int main(int argc, char** argv) {
 
     // ---- one-shot: a prompt on the command line and/or piped input
     if (!prompt.empty() || piped || !isatty(0)) {
-        if (is_command(prompt)) return app.command(prompt), g_errors ? 1 : 0;
+        if (!app.cfg.sub && is_command(prompt)) return app.command(prompt), g_errors ? 1 : 0;
         std::string input = piped ? read_all(0) : "";
         if (!reachable) {
             fprintf(stderr, "clil: %s\n", err.c_str());
+            if (app.cfg.sub) printf("error: %s\n", err.c_str());
             return 1;
         }
         if (!input.empty()) {
@@ -234,7 +250,10 @@ int main(int argc, char** argv) {
         }
         if (trim(prompt).empty()) return usage(), 2;
         app.reset_conversation();
-        return app.run_turn(app.expand_mentions(prompt));
+        if (app.cfg.sub) prompt += "\n\n[You are a sub-agent: do only this task, then report what you did and found.]";
+        int rc = app.run_turn(app.expand_mentions(prompt));
+        if (app.cfg.sub && !rc && app.changed) rc = kAgentChanged;  // so that the parent runs --check
+        return rc;
     }
 
     // ---- interactive session

@@ -25,6 +25,7 @@ std::string human_tokens(long long n);                                      // 1
 std::string human_ctx(long long n);                                         // 4096 -> "4k"
 
 std::string home_dir();
+std::string self_exe();  // path of the running binary, "" if unknown
 std::string expand_home(const std::string& path);
 std::string cwd();
 bool is_file(const std::string& path);

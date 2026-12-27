@@ -76,6 +76,7 @@ void App::select_model(const std::string& id) {
         if (lm.api == 2) ctx_len = m->max_ctx;
     }
     if (!ctx_len && lm.api >= 2) ctx_len = cfg.load_ctx;  // -c: the server does not tell
+    if (cfg.sub > 1) ctx_len /= cfg.sub;                   // sub-agents running together share the context
     announce();
 }
 
@@ -206,6 +207,10 @@ bool App::ensure_model_ready() {
         if (!ctx_len) ctx_len = m->loaded[0].second;
         return true;
     }
+    if (cfg.sub && lm.api < 2) {  // only the parent loads models
+        error(cfg.model + " is no longer loaded");
+        return false;
+    }
     if (m->type == "embedding") {
         error(cfg.model + " is an embedding model, not a chat model");
         return false;
@@ -282,6 +287,7 @@ static const CmdInfo kCmds[] = {
     {"/init", "write AGENTS.md (model) and a CLIL.md template for your own instructions"},
     {"/yes", "toggle auto-approve, destructive commands still ask (Shift-Tab: normal/plan/yolo)"},
     {"/plan", "toggle plan mode (read and search only)"},
+    {"/subagents <task>", "plan sub-agents for a task, approve the plan, then watch them work"},
     {"/think", "toggle showing the model's reasoning"},
     {"/undo", "restore the files the last write/edit calls changed"},
     {"/diff", "show the working directory's changes (git diff)"},
@@ -532,6 +538,22 @@ bool App::command(const std::string& line) {
         argv.insert(argv.end(), a.begin() + 1, a.end());
         if (cmd == "/server" && a.size() == 1) argv.push_back("status");
         run_attached(argv);
+    } else if (cmd == "/subagents") {
+        std::string task = trim(line.substr(std::min(line.size(), cmd.size())));
+        if (task.empty())
+            note("usage: /subagents <task>");
+        else if (!cfg.tools)
+            error("sub-agents need tools");
+        else {
+            if (msgs.empty()) reset_conversation();  // one-shot: clil /subagents ...
+            confirm_agents = 1;
+            run_turn(expand_mentions(task) +
+                     "\n\nUse sub-agents for this. First write a short plan: per agent (1 to 4, only as many as needed) "
+                     "one line on why it is needed and what it will do. Then call the agent tool with those tasks, each "
+                     "complete on its own. When they are done, summarize their results.");
+            if (confirm_agents == 1) note("no sub-agents were started");
+            confirm_agents = 0;
+        }
     } else if (cmd == "/echo") {
         std::string rest;
         for (size_t i = 1; i < a.size(); ++i) {
@@ -728,7 +750,7 @@ bool App::command(const std::string& line) {
         if (!err.empty())
             error(err);
         else if (done.empty())
-            note("nothing to undo (only write/edit changes are tracked, not bash)");
+            note("nothing to undo (only write/edit changes are tracked, not bash or sub-agents)");
     } else if (cmd == "/diff") {
         int rc = run_attached({"git", "diff", g_color_out ? "--color=always" : "--no-color"});
         if (rc == 127)
