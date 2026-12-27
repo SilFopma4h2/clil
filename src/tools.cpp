@@ -29,7 +29,8 @@ static const char* kSchemas = R"([
 {"type":"function","function":{"name":"search","description":"Search file contents recursively (POSIX extended regex); without pattern, list files matching glob. Skips ignored and binary files.","parameters":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"directory or file, default ."},"glob":{"type":"string","description":"file name filter, e.g. *.cpp"},"ignore_case":{"type":"boolean"}}}}},
 {"type":"function","function":{"name":"write","description":"Create or overwrite a file.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}},
 {"type":"function","function":{"name":"insert","description":"Insert text after a line number from read (0 = top of file). Preferred way to ADD code: no old_string needed.","parameters":{"type":"object","properties":{"path":{"type":"string"},"line":{"type":"integer"},"text":{"type":"string"}},"required":["path","line","text"]}}},
-{"type":"function","function":{"name":"edit","description":"Replace one exact, unique old_string with new_string. Keep old_string short (1-5 lines), no line-number prefixes. To only add code, use insert. Several changes to one file: pass edits (in order, all or none).","parameters":{"type":"object","properties":{"path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"edits":{"type":"array","items":{"type":"object","properties":{"old_string":{"type":"string"},"new_string":{"type":"string"}},"required":["old_string","new_string"]}}},"required":["path"]}}}
+{"type":"function","function":{"name":"edit","description":"Replace one exact, unique old_string with new_string. Keep old_string short (1-5 lines), no line-number prefixes. To only add code, use insert. Several changes to one file: pass edits (in order, all or none).","parameters":{"type":"object","properties":{"path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"edits":{"type":"array","items":{"type":"object","properties":{"old_string":{"type":"string"},"new_string":{"type":"string"}},"required":["old_string","new_string"]}}},"required":["path"]}}},
+{"type":"function","function":{"name":"agent","description":"Run up to 4 independent tasks at the same time, each in a sub-agent with your tools. A sub-agent sees only its task text, so make it complete; do not let two change the same file.","parameters":{"type":"object","properties":{"tasks":{"type":"array","items":{"type":"string"}}},"required":["tasks"]}}}
 ])";
 
 Json tool_schemas() {
@@ -44,7 +45,7 @@ bool tool_mutates(const std::string& n) {
     return n == "bash" || n == "write" || n == "edit" || n == "insert" || mcp_owns(n);
 }
 bool tool_known(const std::string& n) {
-    return n == "bash" || n == "read" || n == "search" || n == "write" || n == "edit" || n == "insert" || mcp_owns(n);
+    return n == "bash" || n == "read" || n == "search" || n == "write" || n == "edit" || n == "insert" || n == "agent" || mcp_owns(n);
 }
 
 // Small models drift on argument names; accept the common aliases.
@@ -226,6 +227,7 @@ std::string tool_title(const std::string& name, const Json& a) {
         size_t nl = c.find('\n');
         return nl == std::string::npos ? c : c.substr(0, nl) + " …";
     }
+    if (name == "agent") return plural(a["tasks"].size(), "task");
     std::string path = arg_path(a);
     if (name == "read") {
         long off = arg_long(a, "offset", 0), lim = arg_long(a, "limit", 0);

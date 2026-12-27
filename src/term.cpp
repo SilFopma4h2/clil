@@ -134,7 +134,10 @@ int LineEditor::getc(int timeout_ms) {
         FD_SET(fd_, &set);
         timeval tv{timeout_ms / 1000, (timeout_ms % 1000) * 1000};
         int r = select(fd_ + 1, &set, nullptr, nullptr, timeout_ms < 0 ? nullptr : &tv);
-        if (r < 0 && errno == EINTR) continue;
+        if (r < 0 && errno == EINTR) {
+            if (g_interrupted) return 3;  // SIGINT from outside: leave like a typed ^C
+            continue;
+        }
         if (r <= 0) return -1;
         unsigned char c;
         ssize_t n = ::read(fd_, &c, 1);

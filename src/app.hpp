@@ -10,6 +10,7 @@
 #include "json.hpp"
 #include "lmstudio.hpp"
 #include "state.h"
+#include "tools.hpp"
 
 #define CLIL_VERSION "0.4.0"
 
@@ -22,11 +23,17 @@ struct Settings {
     int max_tokens = 0;        // 0: unlimited
     int load_ctx = 0;          // context length for /load and auto-load (0: LM Studio default)
     int timeout_s = 180;       // per bash command
+    int sub = 0, sub_id = 0;   // a sub-agent: one of `sub` running at once, numbered `sub_id`
     bool tools = true, yes = false, plan = false, think = true, quiet = false;
 };
 
+const int kAgentChanged = 3;  // exit status of a sub-agent that changed files
+
+std::string tty_lock_name();  // held while a sub-agent asks, and while the parent draws
+
 class App {
 public:
+    int confirm_agents = 0;  // /subagents: 1 the plan needs approval, 2 and the model made one
     LMStudio lm;
     std::vector<Endpoint> hosts;  // LM Studio servers to balance over (lm.ep is the current one)
     Settings cfg;
@@ -60,6 +67,10 @@ public:
 
     // agent loop (agent.cpp); returns 0 ok, 1 error, 130 interrupted
     int run_turn(const std::string& user_text);
+
+    // sub-agents (agents.cpp): the command line of one, and running them side by side
+    std::vector<std::string> agent_args(const std::string& task, size_t id, size_t count) const;
+    ToolOutput run_agents(const std::vector<std::string>& tasks, bool& changed) const;
     bool compact(bool automatic);
     long long estimate_tokens() const;
 
@@ -76,6 +87,7 @@ private:
     size_t prune_history(size_t keep_recent);
     void drop_oldest();
     std::string exec_tool(const ToolCall& call, bool& stop);
+    bool pre_approved(const std::string& tool, const Json& args) const;
     int approve(const std::string& tool, const Json& args, std::string& feedback);
     size_t tool_cap() const;
 };
@@ -86,6 +98,7 @@ extern const char kPlanNote[];  // ends a message sent in plan mode
 
 // Messages to the user on stderr; error() also counts into g_errors (exit status).
 extern int g_errors;
+extern bool g_sub;  // warn() and error() then print to stdout too
 void note(const std::string& s);
 void warn(const std::string& s);
 void error(const std::string& s);

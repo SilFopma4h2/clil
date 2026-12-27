@@ -1397,7 +1397,72 @@ static void test_mcp(const std::string& dir) {
     CHECK(mcp_schemas().size() == 0);
 }
 
+// Sub-agents: the parent's tool call starts real processes (this binary, see main), one per task.
+static void test_agents() {
+    Json args = Json::object();
+    args.set("tasks", Json::array().push(Json("first 'task'")).push(Json("/second $(x)")));
+    Server s = serve({tool_sse("agent", args), answer_sse("done")});
+    App app;
+    app.lm.ep = s.ep;
+    app.lm.api = 2;
+    app.cfg.model = "m";
+    app.reset_conversation();
+    CHECK(app.run_turn("go") == 0);
+    std::string req = s.requests();
+    CHECK(req.find("## agent 1\\nstub: first 'task'") != std::string::npos);
+    CHECK(req.find("## agent 2\\nstub: /second $(x)") != std::string::npos);
+
+    app.cfg.yes = app.cfg.plan = true;
+    app.always_allow.insert("write");
+    app.lm.model_slots = 2;
+    std::string line;
+    for (auto& a : app.agent_args("t", 1, 4))
+        line += a + " ";
+    for (const char* want : {"--sub 2 ", "-m m ", " -y ", "--plan ", "--allow write ", "-- t "})
+        CHECK(line.find(want) != std::string::npos);
+
+    app.ctx_len = 16384;  // room for two shares only
+    app.lm.model_slots = 4;
+    line.clear();
+    for (auto& a : app.agent_args("t", 1, 4))
+        line += a + " ";
+    CHECK(line.find("--sub 2 --slots 2 ") != std::string::npos);
+
+    // A sub-agent never loads a model, it only uses the one that is there.
+    Server u = serve({json_response(200, R"({"models":[{"type":"llm","key":"m","loaded_instances":[]}]})")});
+    App late;
+    late.lm.ep = u.ep;
+    late.lm.api = 1;
+    late.cfg.model = "m";
+    late.cfg.sub = 1;
+    CHECK(!late.ensure_model_ready());
+    CHECK(u.requests().find("/load") == std::string::npos);
+
+    // /subagents: without a terminal and without --yes the plan cannot be approved, so nothing starts.
+    Server p = serve({tool_sse("agent", args), answer_sse("no")});
+    App planner;
+    planner.lm.ep = p.ep;
+    planner.lm.api = 2;
+    planner.cfg.model = "m";
+    CHECK(planner.command("/subagents look around"));
+    std::string sent = p.requests();
+    CHECK(sent.find("look around") != std::string::npos && sent.find("no terminal to ask") != std::string::npos);
+    CHECK(sent.find("## agent 1") == std::string::npos);
+
+    Server n = serve({tool_sse("agent", args), answer_sse("ok")});
+    App child;
+    child.lm.ep = n.ep;
+    child.lm.api = 2;
+    child.cfg.model = "m";
+    child.cfg.sub = 1;
+    child.reset_conversation();
+    CHECK(child.run_turn("go") == 0);
+    CHECK(n.requests().find("a sub-agent cannot start agents") != std::string::npos);
+}
+
 int main(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i)
+        if (!strcmp(argv[i], "--sub")) return printf("stub: %s\n", argv[argc - 1]), 0;
     if (argc > 2 && !strcmp(argv[1], "--mcp-host")) return mcp_host_main(argv[2]);  // see attach() in mcp.cpp
     signal(SIGPIPE, SIG_IGN);
     char tmpl[] = "/tmp/clil-test-XXXXXX";
@@ -1440,6 +1505,7 @@ int main(int argc, char** argv) {
     test_always_key();
     test_bash_destructive();
     test_state();
+    test_agents();
     test_mcp(dir);
     run_attached({"rm", "-rf", dir});
     printf("%d passed, %d failed\n", g_pass, g_fail);
