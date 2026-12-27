@@ -619,9 +619,19 @@ std::string App::exec_tool(const ToolCall& c, bool& stop) {
         for (auto& t : args["tasks"].items())
             if (!trim(t.str()).empty()) tasks.push_back(t.str());
         if (tasks.empty() || tasks.size() > 4) return "Error: 'tasks' must be a list of 1 to 4 task descriptions.";
-        for (auto& t : tasks)
-            fprintf(stderr, "  %s%s%s\n", ce(ansi::dim), (confirm_agents ? visible(t) : utf8_clip(visible(t), room)).c_str(),
-                    ce(ansi::reset));
+        for (size_t i = 0; i < tasks.size(); ++i) {
+            // A plan to approve is shown in full; the indent keeps a task's own lines from passing for clil's.
+            std::vector<std::string> lines = split_lines(tasks[i]);
+            if (!confirm_agents) {
+                std::string one;
+                for (auto& l : lines)
+                    one += (one.empty() ? "" : " ") + l;
+                lines = {utf8_clip(one, room)};
+            }
+            for (size_t n = 0; n < lines.size(); ++n)
+                fprintf(stderr, "  %s%s%s%s\n", ce(ansi::dim), n ? "   " : fmt("%zu. ", i + 1).c_str(),
+                        visible(lines[n]).c_str(), ce(ansi::reset));
+        }
         if (confirm_agents) {
             confirm_agents = 2;
             std::string feedback;
